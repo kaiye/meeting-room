@@ -32,6 +32,10 @@ fi
 
 echo "=== 3/3 安装依赖（首次约 3-10 分钟）==="
 PKGS='funasr==1.3.30 modelscope==1.38.1 torch==2.13.0 torchaudio soundfile fastapi==0.140.7 uvicorn==0.51.0 python-multipart'
+# Apple Silicon Mac 额外安装 mlx-audio 以启用 Qwen3-ASR GPU 加速引擎
+if [ "$(uname -s)" = "Darwin" ] && [ "$(uname -m)" = "arm64" ]; then
+  PKGS="$PKGS mlx-audio socksio"
+fi
 if command -v uv >/dev/null; then
   uv pip install --python .venv/bin/python $PKGS
 else
