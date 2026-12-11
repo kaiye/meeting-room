@@ -40,6 +40,7 @@ import argparse
 import base64
 import binascii
 import hashlib
+import importlib.util
 import json
 import subprocess
 import tempfile
@@ -61,8 +62,74 @@ SENTENCE_PUNCT = "，。？！；,.?!;"
 MIN_SUB_SECONDS = 1.0    # shorter clips give unstable CAM++ embeddings
 SAME_SPEAKER_THRES = 0.45  # measured: same speaker ~0.65-0.75, different ~0.14-0.26
 SAMPLE_RATE = 16000
+DEFAULT_QWEN3_MODEL = "mlx-community/Qwen3-ASR-1.7B-8bit"
+_QWEN3_LANG_MAP = {
+    "zh": "Chinese",
+    "zh-cn": "Chinese",
+    "zh-tw": "Chinese",
+    "en": "English",
+    "ja": "Japanese",
+    "ko": "Korean",
+    "yue": "Cantonese",
+}
 
 _infer_lock = threading.Lock()
+
+
+def _mlx_audio_available() -> bool:
+    return importlib.util.find_spec("mlx_audio") is not None
+
+
+def _merge_vad_spans(
+    spans: list[list[int]],
+    max_gap_ms: int = 1000,
+    max_span_ms: int = 25000,
+) -> list[tuple[int, int]]:
+    """合并间隔很短的相邻 VAD 碎片，为 LLM-ASR 保留完整语义上下文并减少调用开销。"""
+    merged: list[tuple[int, int]] = []
+    for s_ms, e_ms in spans:
+        if e_ms <= s_ms:
+            continue
+        if merged and (s_ms - merged[-1][1]) <= max_gap_ms and (e_ms - merged[-1][0]) <= max_span_ms:
+            merged[-1] = (merged[-1][0], e_ms)
+        else:
+            merged.append((int(s_ms), int(e_ms)))
+    return merged
+
+
+def _is_hotword_leak(text: str, hotwords: list[str]) -> bool:
+    """检测静音/含糊噪声片段是否触发 Qwen3-ASR 复读热词表（Prompt Leaking）。"""
+    if not text or len(hotwords) < 4:
+        return False
+    lower = text.lower()
+    hits = [w for w in hotwords if w and w.lower() in lower]
+    if len(hits) < min(5, len(hotwords)):
+        return False
+    # 剔除命中的热词、提示前缀与分隔符后，若几乎不剩有效内容则判定为词表泄漏
+    rem = lower.replace("technical terms", "")
+    for w in sorted(hits, key=len, reverse=True):
+        rem = rem.replace(w.lower(), "")
+    for ch in " ,，、。.;；:：!！?？\n\t":
+        rem = rem.replace(ch, "")
+    return len(rem) <= max(6, int(len(lower) * 0.2))
+
+
+def _resolve_local_hf_snapshot(repo_id: str) -> str:
+    """命中本地 HuggingFace 缓存快照时直接返回路径，避免离线或代理环境下联网阻塞。"""
+    p = Path(repo_id)
+    if p.exists():
+        return str(p)
+    try:
+        from huggingface_hub import try_to_load_from_cache
+
+        cfg = try_to_load_from_cache(repo_id, "config.json")
+        if isinstance(cfg, str):
+            snap = Path(cfg).parent
+            if list(snap.glob("*.safetensors")):
+                return str(snap)
+    except Exception:  # noqa: BLE001
+        pass
+    return repo_id
 
 
 # --------------------------------------------------------------------------- audio
@@ -142,15 +209,19 @@ class Engine:
         max_known_speakers: int = 4,
         speech_noise_thres: float = 0.2,
         max_end_silence_time: int = 1200,
+        qwen3_model_id: str = DEFAULT_QWEN3_MODEL,
     ) -> None:
         from funasr import AutoModel
 
         self.sv_threshold = sv_threshold
         self.speaker_db_path = speaker_db_path
         self.max_known_speakers = max_known_speakers
+        self.qwen3_model_id = qwen3_model_id
         self._ref_cache: dict[str, np.ndarray] = {}
         self._nano = None
         self._asr = None
+        self._vad = None
+        self._qwen3 = None
         self._vad_kwargs = {
             "max_single_segment_time": 30000,
             "speech_noise_thres": speech_noise_thres,
@@ -236,9 +307,94 @@ class Engine:
             print("[nano] ready", flush=True)
         return self._nano
 
+    def _vad_model(self):
+        """独立 FSMN-VAD 模型，供非 FunASR 解码器（如 Qwen3-ASR MLX）切分语音段与时间戳。"""
+        if self._vad is None:
+            from funasr import AutoModel
+
+            print("[vad] loading fsmn-vad (first request)...", flush=True)
+            self._vad = AutoModel(
+                model="fsmn-vad",
+                device="cpu", ngpu=0,
+                disable_update=True, disable_pbar=True, disable_log=True,
+                **self._vad_kwargs,
+            )
+            print("[vad] ready", flush=True)
+        return self._vad
+
+    def _qwen3_model(self):
+        """Qwen3-ASR-1.7B MLX（Apple Silicon GPU 加速，首次请求时懒加载）。"""
+        if self._qwen3 is None:
+            if not _mlx_audio_available():
+                raise HTTPException(
+                    status_code=400,
+                    detail="qwen3-asr-diarize 需要 Apple Silicon 环境并安装 mlx-audio（pip install mlx-audio）。",
+                )
+            from mlx_audio.stt import load as mlx_stt_load
+
+            target = _resolve_local_hf_snapshot(self.qwen3_model_id)
+            print(f"[qwen3] loading {self.qwen3_model_id} from {target}...", flush=True)
+            self._qwen3 = mlx_stt_load(target)
+            print("[qwen3] ready", flush=True)
+        return self._qwen3
+
+    def transcribe_qwen3(
+        self,
+        wav_path: Path,
+        language: str | None = None,
+        hotwords: list[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        """使用 FSMN-VAD 切分语音段，再用 Qwen3-ASR (MLX) 逐段转写并保留精确时间戳。"""
+        import mlx.core as mx
+
+        vad = self._vad_model()
+        qwen = self._qwen3_model()
+        lang_name = _QWEN3_LANG_MAP.get((language or "").strip().lower())
+        base_kwargs: dict[str, Any] = {}
+        if lang_name:
+            base_kwargs["language"] = lang_name
+        gen_kwargs = dict(base_kwargs)
+        if hotwords:
+            gen_kwargs["system_prompt"] = "Technical terms: " + ", ".join(hotwords)
+
+        audio, sr = sf.read(wav_path, dtype="float32")
+        out: list[dict[str, Any]] = []
+        with _infer_lock:
+            vad_res = vad.generate(input=str(wav_path))
+            raw_spans = vad_res[0].get("value", []) if vad_res else []
+            spans = _merge_vad_spans(raw_spans)
+            for s_ms, e_ms in spans:
+                lo = max(0, int(s_ms * sr / 1000))
+                hi = min(len(audio), int(e_ms * sr / 1000))
+                dur_s = (hi - lo) / sr
+                if dur_s < 0.25:
+                    continue
+                chunk = audio[lo:hi]
+                # 过滤极短且能量极低的底噪，减少空段触发热词复读
+                if dur_s < 1.2 and float(np.sqrt(np.mean(chunk * chunk))) < 0.006:
+                    continue
+                res = qwen.generate(chunk, **gen_kwargs)
+                text = (getattr(res, "text", None) or "").strip()
+                if hotwords and _is_hotword_leak(text, hotwords):
+                    # 发生热词表泄漏时，不带热词重试该段以还原真实语音（或滤除纯噪声）
+                    res = qwen.generate(chunk, **base_kwargs)
+                    text = (getattr(res, "text", None) or "").strip()
+                if not text:
+                    continue
+                out.append({
+                    "start": round(s_ms / 1000, 2),
+                    "end": round(e_ms / 1000, 2),
+                    "cluster": -1,
+                    "text": text,
+                })
+            # 释放长音频推理后的 MLX 临时显存缓存，降低 16GB 统一内存压力
+            mx.clear_cache()
+        return out
+
     def transcribe_nano(self, wav_path: Path, hotwords: list[str] | None = None) -> list[dict[str, Any]]:
         model = self._nano_model()
-        extra = {"hotword": " ".join(hotwords)} if hotwords else {}
+        # Fun-ASR-Nano 读取的是复数 hotwords（list[str]），而非 Paraformer 的单数空格串 hotword
+        extra = {"hotwords": hotwords} if hotwords else {}
         with _infer_lock:
             res = model.generate(
                 input=str(wav_path), batch_size_s=300, sentence_timestamp=True, **extra,
@@ -559,14 +715,17 @@ def create_app(engine: Engine, moss_url: str, refine: bool = True) -> FastAPI:
 
     @app.get("/v1/models")
     def models():
+        data = [
+            {"id": "gpt-4o-transcribe-diarize", "object": "model", "owned_by": "funasr"},
+            {"id": "funasr-paraformer-diarize", "object": "model", "owned_by": "funasr"},
+            {"id": "fun-asr-nano-diarize", "object": "model", "owned_by": "funaudiollm"},
+            {"id": "moss-transcribe-diarize", "object": "model", "owned_by": "openmoss"},
+        ]
+        if _mlx_audio_available():
+            data.insert(0, {"id": "qwen3-asr-diarize", "object": "model", "owned_by": "qwen-mlx"})
         return {
             "object": "list",
-            "data": [
-                {"id": "gpt-4o-transcribe-diarize", "object": "model", "owned_by": "funasr"},
-                {"id": "funasr-paraformer-diarize", "object": "model", "owned_by": "funasr"},
-                {"id": "fun-asr-nano-diarize", "object": "model", "owned_by": "funaudiollm"},
-                {"id": "moss-transcribe-diarize", "object": "model", "owned_by": "openmoss"},
-            ],
+            "data": data,
         }
 
     @app.post("/v1/audio/transcriptions")
@@ -630,13 +789,14 @@ def create_app(engine: Engine, moss_url: str, refine: bool = True) -> FastAPI:
 
         engine_key = model_name.lower()
         use_moss = "moss" in engine_key
+        use_qwen3 = "qwen3" in engine_key
         # Nano is the default engine; Paraformer only when explicitly named. The
         # OpenAI-compatible alias "gpt-4o-transcribe-diarize" therefore lands on
         # Nano too, so a client that keeps the official model name does not
         # silently pull in a second 1.6GB pipeline.
-        use_nano = not use_moss and "paraformer" not in engine_key
+        use_nano = not use_moss and not use_qwen3 and "paraformer" not in engine_key
         # Local-only extension: domain terms biasing the decoder. SeACo-Paraformer
-        # takes them natively; MOSS takes them through its prompt.
+        # takes them natively; Qwen3-ASR / Fun-ASR-Nano / MOSS take them via prompt/hotwords.
         raw_hot = str(form.get("hotwords") or "")
         hotwords = [w for w in raw_hot.replace("\n", ",").replace("，", ",").split(",") if w.strip()]
         hotwords = [w.strip() for w in hotwords]
@@ -646,6 +806,10 @@ def create_app(engine: Engine, moss_url: str, refine: bool = True) -> FastAPI:
             known = _prepare_known()
             if use_moss:
                 sentences = moss_transcribe(src_path, moss_url, language, hotwords, prompt)
+            elif use_qwen3:
+                sentences = engine.transcribe_qwen3(wav_path, language, hotwords)
+                if refine:
+                    sentences = engine.refine_segments(sentences, wav_path, tmpdir)
             elif use_nano:
                 sentences = engine.transcribe_nano(wav_path, hotwords)
                 if refine:
@@ -745,6 +909,10 @@ def main() -> None:
         "OpenAI limit; raise it only for local-only clients (requests with >4 "
         "speakers will fail on api.openai.com).",
     )
+    parser.add_argument(
+        "--qwen3-model", default=DEFAULT_QWEN3_MODEL,
+        help="HuggingFace repo or local dir for model=qwen3-asr-diarize (MLX)",
+    )
     args = parser.parse_args()
 
     print("[startup] loading FunASR pipeline (paraformer-zh + vad + punc + cam++)...", flush=True)
@@ -754,6 +922,7 @@ def main() -> None:
         max_known_speakers=args.max_known_speakers,
         speech_noise_thres=args.speech_noise_thres,
         max_end_silence_time=args.max_end_silence_time,
+        qwen3_model_id=args.qwen3_model,
     )
     print("[startup] models ready", flush=True)
 

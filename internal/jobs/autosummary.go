@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"strings"
 
 	"github.com/kaiye/meeting-room/internal/store"
 	"github.com/kaiye/meeting-room/internal/ws"
@@ -24,6 +25,15 @@ const DefaultTemplate = "standard"
 // Callers invoke this before broadcasting the completion, so an open page
 // sees the summary already marked "generating" rather than "none yet".
 func MaybeAutoSummarize(ctx context.Context, st *store.Store, hub *ws.Hub, meetingID string) {
+	settings, err := st.GetSummarySettings(ctx)
+	if err != nil {
+		log.Printf("auto summary: read settings: %v", err)
+		return
+	}
+	// Transcription-only installations have no LLM to run an automatic summary.
+	if strings.TrimSpace(settings.BaseURL) == "" {
+		return
+	}
 	switch _, err := st.GetSummary(ctx, meetingID); {
 	case err == nil:
 		return // already has one (any status) — never clobber

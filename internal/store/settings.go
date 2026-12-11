@@ -34,9 +34,10 @@ type TranscribeSettings struct {
 // SummarySettings selects the LLM used for meeting summaries
 // (Ollama local, OpenAI-compatible endpoint, etc.).
 type SummarySettings struct {
-	BaseURL string `json:"baseUrl"`
-	Model   string `json:"model"`
-	APIKey  string `json:"apiKey"`
+	BaseURL         string `json:"baseUrl"`
+	Model           string `json:"model"`
+	APIKey          string `json:"apiKey"`
+	ReasoningEffort string `json:"reasoningEffort,omitempty"`
 }
 
 // ContextSettings is team-wide background knowledge: project context and a

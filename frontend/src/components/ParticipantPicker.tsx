@@ -1,6 +1,4 @@
-// Participant picker shared by the home page and the meeting transcript
-// pane: selected people as chips, everyone else added through a
-// fuzzy-matching input (the roster is far too long to list inline).
+// 参会人选择器：已选成员以柔和冰蓝声纹胶囊展示，其余通过模糊搜索添加。
 import { Fingerprint, X } from 'lucide-react'
 import { useMemo, useRef, useState } from 'react'
 import { type Speaker } from '../api'
@@ -12,7 +10,6 @@ export default function ParticipantPicker({
   compact,
 }: {
   speakers: Speaker[]
-  // Canonical names (speaker.name) of the picked participants.
   selected: string[]
   onToggle: (name: string) => void
   compact?: boolean
@@ -50,20 +47,26 @@ export default function ParticipantPicker({
     setQ('')
   }
 
-  const size = compact ? 'px-2 py-0.5 text-xs' : 'px-3 py-1 text-sm'
+  const size = compact ? 'px-2.5 py-1 text-xs' : 'px-3 py-1 text-[13px]'
 
   return (
     <div className="flex flex-wrap items-center gap-1.5" ref={boxRef}>
       {picked.map((sp) => (
         <span
           key={sp.id}
-          title={sp.sampleSeconds > 0 ? `声纹 ${sp.sampleSeconds.toFixed(1)}s` : '无声纹:识别为 A/B 标签'}
-          className={`group flex items-center gap-1 rounded-full border border-blue-500 bg-blue-50 text-blue-600 ${size}`}
+          title={sp.sampleSeconds > 0 ? `声纹 ${sp.sampleSeconds.toFixed(1)}s` : '无声纹：识别为字母标签'}
+          className={`mr-chip-in inline-flex items-center gap-1.5 rounded-full border border-accent-border bg-accent-soft font-medium text-accent transition-colors ${size}`}
         >
-          <Fingerprint size={compact ? 10 : 12} className={sp.sampleSeconds > 0 ? '' : 'opacity-30'} />
-          {sp.displayName || sp.name}
-          <button onClick={() => onToggle(sp.name)} title="移除" className="opacity-40 hover:opacity-100">
-            <X size={compact ? 9 : 11} />
+          <Fingerprint size={compact ? 11 : 12} className={sp.sampleSeconds > 0 ? '' : 'opacity-35'} />
+          <span>{sp.displayName || sp.name}</span>
+          <button
+            type="button"
+            onClick={() => onToggle(sp.name)}
+            title="移除"
+            aria-label={`移除 ${sp.displayName || sp.name}`}
+            className="rounded-full p-0.5 opacity-60 hover:bg-accent-soft-hover hover:opacity-100"
+          >
+            <X size={compact ? 10 : 11} />
           </button>
         </span>
       ))}
@@ -82,22 +85,24 @@ export default function ParticipantPicker({
             if (e.key === 'Escape') setOpen(false)
           }}
           placeholder="+ 添加参会人"
-          className={`w-28 rounded-full border border-dashed border-gray-300 bg-transparent outline-none placeholder:text-gray-400 focus:w-40 focus:border-blue-400 ${size}`}
+          aria-label="添加参会人"
+          className={`w-28 rounded-full border border-dashed border-rule-strong bg-surface/80 text-ink outline-none transition-colors duration-200 placeholder:text-muted focus:w-40 focus:border-accent focus:bg-surface ${size}`}
         />
         {open && matches.length > 0 && (
-          <div className="absolute left-0 top-full z-30 mt-1 max-h-64 w-56 overflow-y-auto rounded-md border border-gray-200 bg-white py-1 shadow-lg">
+          <div className="mr-popover-in absolute left-0 top-full z-[100] mt-1.5 max-h-64 w-56 overflow-y-auto rounded-md bg-surface py-1 shadow-float">
             {matches.map((sp) => (
               <button
+                type="button"
                 key={sp.id}
                 onMouseDown={(e) => {
                   e.preventDefault()
                   add(sp)
                 }}
-                className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-sm hover:bg-gray-50"
+                className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-ink hover:bg-accent-soft hover:text-accent"
               >
-                <Fingerprint size={12} className={sp.sampleSeconds > 0 ? 'text-blue-500' : 'text-gray-300'} />
-                <span className="min-w-0 flex-1 truncate">{sp.displayName || sp.name}</span>
-                <span className="shrink-0 text-[11px] text-gray-400">{sp.name !== sp.displayName ? sp.name : sp.nameEn}</span>
+                <Fingerprint size={12} className={sp.sampleSeconds > 0 ? 'text-accent' : 'text-rule-strong'} />
+                <span className="min-w-0 flex-1 truncate font-medium">{sp.displayName || sp.name}</span>
+                <span className="shrink-0 text-[11px] text-muted">{sp.name !== sp.displayName ? sp.name : sp.nameEn}</span>
               </button>
             ))}
           </div>

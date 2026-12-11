@@ -14,11 +14,14 @@ func TestAutoSummaryTemplateSelection(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		templates []string
+		baseURL   string
 		want      string
 	}{
-		{"default", []string{"alternative", "standard"}, "standard"},
-		{"deleted default", []string{"alternative"}, "alternative"},
-		{"no templates", nil, ""},
+		{"default", []string{"alternative", "standard"}, "http://127.0.0.1:11434/v1", "standard"},
+		{"deleted default", []string{"alternative"}, "http://127.0.0.1:11434/v1", "alternative"},
+		{"no templates", nil, "http://127.0.0.1:11434/v1", ""},
+		{"unconfigured LLM", []string{"standard"}, "", ""},
+		{"blank LLM address", []string{"standard"}, " \t", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -28,6 +31,9 @@ func TestAutoSummaryTemplateSelection(t *testing.T) {
 			}
 			defer st.Close()
 			if err := st.Migrate(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.SaveSummarySettings(ctx, store.SummarySettings{BaseURL: tc.baseURL, Model: "test-model"}); err != nil {
 				t.Fatal(err)
 			}
 			m, err := st.CreateMeeting(ctx, "Synthetic summary test", "en", "", "live")
@@ -46,7 +52,7 @@ func TestAutoSummaryTemplateSelection(t *testing.T) {
 			sum, err := st.GetSummary(ctx, m.ID)
 			if tc.want == "" {
 				if !errors.Is(err, store.ErrNotFound) {
-					t.Fatalf("no templates: summary = %+v, err = %v", sum, err)
+					t.Fatalf("expected no automatic summary: summary = %+v, err = %v", sum, err)
 				}
 				return
 			}

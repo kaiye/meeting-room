@@ -569,3 +569,12 @@ func (s *Store) FinishJob(ctx context.Context, id, status string, jobErr error) 
 		WHERE id = $1`, id, status, msg)
 	return err
 }
+
+// HasActiveTranscribeJobs 判断队列中是否仍有排队或运行中的转录任务。
+func (s *Store) HasActiveTranscribeJobs(ctx context.Context) (bool, error) {
+	var n int
+	err := s.db.GetContext(ctx, &n, `
+		SELECT COUNT(*) FROM jobs
+		WHERE type != 'summarize' AND status IN ('queued', 'running')`)
+	return n > 0, err
+}
