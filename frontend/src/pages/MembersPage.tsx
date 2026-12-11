@@ -139,61 +139,69 @@ export default function MembersPage() {
   const selectedMembers = members.filter((m) => selected.has(m.id))
 
   return (
-    <div className="flex h-full flex-col bg-white">
-      <div className="flex items-center gap-3 border-b border-gray-200 px-4 py-2.5">
-        <h1 className="text-base font-semibold">成员管理</h1>
-        <span className="text-xs text-gray-400">{members.length} 人</span>
-        <div className="relative ml-2 w-64">
-          <Search size={14} className="absolute left-2.5 top-2.5 text-gray-400" />
+    <div className="flex h-full flex-col px-5 pb-5 pt-1">
+      <div className="mr-porcelain mr-page-in flex min-h-0 flex-1 flex-col overflow-hidden">
+      <div className="flex flex-wrap items-center gap-3 border-b border-rule-soft px-6 py-4">
+        <div className="flex items-baseline gap-2.5">
+          <h1 className="font-display text-[18px] font-semibold tracking-[-0.02em] text-ink">成员声纹</h1>
+          <span className="mr-display-num text-[24px] leading-none text-accent">{members.length}</span>
+          <span className="text-xs text-muted">位成员</span>
+        </div>
+        <div className="relative ml-1 w-64">
+          <Search size={14} className="pointer-events-none absolute left-3 top-2.5 text-muted" />
           <input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="搜索姓名 / 昵称 / 邮箱…"
-            className="w-full rounded-md border border-gray-200 py-1.5 pl-8 pr-7 text-sm outline-none focus:border-blue-400"
+            placeholder="搜索姓名、昵称或邮箱"
+            aria-label="搜索成员"
+            className="mr-field py-1.5 pl-8 pr-7 text-xs"
           />
           {search && (
-            <button onClick={() => setSearch('')} className="absolute right-2 top-2 text-gray-400 hover:text-gray-600">
-              <X size={14} />
+            <button type="button" onClick={() => setSearch('')} aria-label="清空搜索" className="absolute right-2.5 top-2 text-muted hover:text-ink">
+              <X size={13} />
             </button>
           )}
         </div>
         <span className="ml-auto flex items-center gap-2">
           <button
+            type="button"
             onClick={() => setEditing({ id: '', name: '', aliases: '', nameEn: '', email: '' })}
-            className="flex items-center gap-1.5 rounded-md bg-blue-600 px-3 py-1.5 text-sm text-white hover:bg-blue-700"
+            className="mr-btn-primary h-8 px-3.5 text-xs"
           >
-            <Plus size={14} /> 新建成员
+            <Plus size={13} /> 新建成员
           </button>
-          {selected.size > 0 && <span className="text-xs text-gray-500">已选 {selected.size} 人</span>}
+          {selected.size > 0 && <span className="mr-tabular text-xs text-muted">已选 {selected.size} 人</span>}
           <button
+            type="button"
             onClick={() => {
               setMergeTarget([...selected][0] ?? '')
               setMergeOpen(true)
             }}
             disabled={selected.size < 2}
-            title={selected.size < 2 ? '选中 2 个及以上成员后可合并' : '合并所选成员'}
-            className="flex items-center gap-1.5 rounded-md border border-gray-200 px-3 py-1.5 text-sm text-gray-600 hover:bg-gray-50 disabled:opacity-40"
+            title={selected.size < 2 ? '选中 2 位及以上成员后可合并' : '合并所选成员'}
+            className="mr-btn-secondary h-8 px-3 text-xs"
           >
-            <Merge size={14} /> 合并
+            <Merge size={13} /> 合并
           </button>
           <button
+            type="button"
             onClick={removeSelected}
             disabled={selected.size === 0 || busy}
             title="批量删除所选成员"
-            className="flex items-center gap-1.5 rounded-md border border-gray-200 px-3 py-1.5 text-sm text-gray-600 hover:bg-red-50 hover:text-red-600 disabled:opacity-40"
+            className="mr-btn-secondary h-8 px-3 text-xs hover:border-danger-border hover:bg-danger-soft hover:text-danger"
           >
-            <Trash2 size={14} /> 删除
+            <Trash2 size={13} /> 删除
           </button>
         </span>
       </div>
 
-      {err && <div className="border-b border-red-200 bg-red-50 px-4 py-2 text-sm text-red-700">{err}</div>}
+      {err && <div className="border-b border-danger-border bg-danger-soft px-5 py-2 text-sm text-danger">{err}</div>}
 
       <div className="custom-scrollbar min-h-0 flex-1 overflow-y-auto">
         <table className="w-full text-sm">
-          <thead className="sticky top-0 z-10 bg-gray-50 text-left text-xs text-gray-500">
+          <thead className="sticky top-0 z-10 border-b border-rule-soft bg-surface-raised/90 text-left text-xs text-muted">
             <tr>
-              <th className="w-10 px-3 py-2">
+              <th className="w-10 px-4 py-2.5">
                 <input
                   type="checkbox"
                   checked={filtered.length > 0 && filtered.every((m) => selected.has(m.id))}
@@ -203,43 +211,45 @@ export default function MembersPage() {
                   title="全选 / 全不选"
                 />
               </th>
-              <th className="px-3 py-2 font-medium">中文姓名</th>
-              <th className="px-3 py-2 font-medium">常用昵称</th>
-              <th className="px-3 py-2 font-medium">英文名</th>
-              <th className="px-3 py-2 font-medium">邮箱</th>
-              <th className="w-28 px-3 py-2 font-medium">声纹</th>
-              <th className="w-20 px-3 py-2"></th>
+              <th className="px-3 py-2.5 font-medium">中文姓名</th>
+              <th className="px-3 py-2.5 font-medium">常用昵称</th>
+              <th className="px-3 py-2.5 font-medium">英文名</th>
+              <th className="px-3 py-2.5 font-medium">邮箱</th>
+              <th className="w-28 px-3 py-2.5 font-medium">声纹</th>
+              <th className="w-20 px-3 py-2.5"></th>
             </tr>
           </thead>
           <tbody>
             {filtered.map((m) => (
-              <tr key={m.id} className={`group border-b border-gray-100 ${selected.has(m.id) ? 'bg-blue-50/50' : 'hover:bg-gray-50'}`}>
-                <td className="px-3 py-2">
+              <tr key={m.id} className={`group border-b border-rule-soft transition-colors duration-150 ${selected.has(m.id) ? 'bg-accent-soft/60' : 'hover:bg-paper/65'}`}>
+                <td className="px-4 py-2.5">
                   <input type="checkbox" checked={selected.has(m.id)} onChange={() => toggle(m.id)} />
                 </td>
-                <td className="px-3 py-2 font-medium">{m.name}</td>
-                <td className="px-3 py-2 text-gray-500">{(m.aliases ?? []).join(' / ') || '—'}</td>
-                <td className="px-3 py-2 text-gray-500">{m.nameEn || '—'}</td>
-                <td className="px-3 py-2 text-gray-500">{m.email || '—'}</td>
-                <td className="px-3 py-2">
+                <td className="px-3 py-2.5 font-medium text-ink">{m.name}</td>
+                <td className="px-3 py-2.5 text-ink-2">{(m.aliases ?? []).join(' / ') || '—'}</td>
+                <td className="px-3 py-2.5 text-ink-2">{m.nameEn || '—'}</td>
+                <td className="px-3 py-2.5 text-muted">{m.email || '—'}</td>
+                <td className="px-3 py-2.5">
                   {m.sampleSeconds > 0 ? (
-                    <span className="flex items-center gap-1.5">
+                    <span className="inline-flex items-center gap-1.5">
                       <button
+                        type="button"
                         onClick={() => playSample(m)}
                         title={playing === m.id ? '停止' : '试听声纹'}
-                        className="flex h-6 w-6 items-center justify-center rounded-full bg-blue-600 text-white hover:bg-blue-700"
+                        className="flex h-6 w-6 items-center justify-center rounded-full bg-accent text-accent-ink hover:bg-accent-hover"
                       >
                         {playing === m.id ? <Square size={9} /> : <Play size={10} className="ml-0.5" />}
                       </button>
-                      <span className="text-xs text-gray-400">{m.sampleSeconds.toFixed(1)}s</span>
+                      <span className="mr-tabular text-xs text-muted">{m.sampleSeconds.toFixed(1)}s</span>
                     </span>
                   ) : (
-                    <span className="text-xs text-gray-300">无声纹</span>
+                    <span className="text-xs text-muted/60">未录入</span>
                   )}
                 </td>
-                <td className="px-3 py-2">
+                <td className="px-3 py-2.5">
                   <span className="flex gap-1 opacity-0 group-hover:opacity-100">
                     <button
+                      type="button"
                       onClick={() =>
                         setEditing({
                           id: m.id,
@@ -250,12 +260,12 @@ export default function MembersPage() {
                         })
                       }
                       title="编辑"
-                      className="rounded p-1.5 text-gray-400 hover:bg-gray-100 hover:text-gray-600"
+                      className="mr-pane-btn h-7 w-7 p-0"
                     >
-                      <Pencil size={14} />
+                      <Pencil size={13} />
                     </button>
-                    <button onClick={() => remove(m)} title="删除成员" className="rounded p-1.5 text-gray-400 hover:bg-red-50 hover:text-red-600">
-                      <Trash2 size={14} />
+                    <button type="button" onClick={() => remove(m)} title="删除成员" className="mr-pane-btn h-7 w-7 p-0 hover:bg-danger-soft hover:text-danger">
+                      <Trash2 size={13} />
                     </button>
                   </span>
                 </td>
@@ -264,10 +274,11 @@ export default function MembersPage() {
           </tbody>
         </table>
         {filtered.length === 0 && (
-          <p className="py-16 text-center text-sm text-gray-400">
-            {search ? '没有匹配的成员' : '还没有成员。在会议转录里点说话人标签标注,或从日历日程带入参会人。'}
+          <p className="py-16 text-center text-sm text-muted">
+            {search ? '没有匹配的成员' : '还没有成员，可在会议转录中标注说话人或新建成员。'}
           </p>
         )}
+      </div>
       </div>
 
       {editing && (
@@ -277,10 +288,10 @@ export default function MembersPage() {
           wide
           footer={
             <>
-              <button onClick={() => setEditing(null)} className="rounded-md px-4 py-2 text-sm text-gray-600 hover:bg-gray-100">
+              <button type="button" onClick={() => setEditing(null)} className="mr-btn-secondary">
                 取消
               </button>
-              <button onClick={save} disabled={busy} className="flex items-center gap-1.5 rounded-md bg-blue-600 px-4 py-2 text-sm text-white hover:bg-blue-700">
+              <button type="button" onClick={save} disabled={busy} className="mr-btn-primary">
                 {busy && <Loader2 size={14} className="animate-spin" />} 保存
               </button>
             </>
@@ -289,25 +300,25 @@ export default function MembersPage() {
           <div className="grid grid-cols-2 gap-3">
             {(
               [
-                ['name', '中文姓名(显示名)', '如: 张三'],
-                ['aliases', '常用昵称(逗号分隔)', '如: 老王, wangwei'],
-                ['nameEn', '英文名', '如: David'],
+                ['name', '中文姓名（显示名）', '例如：张三'],
+                ['aliases', '常用昵称（逗号分隔）', '例如：老张, zhangsan'],
+                ['nameEn', '英文名', '例如：David'],
                 ['email', '邮箱', 'name@company.com'],
               ] as const
             ).map(([key, label, ph]) => (
               <div key={key}>
-                <label className="mb-1 block text-xs font-medium text-gray-500">{label}</label>
+                <label className="mb-1 block text-xs font-medium text-ink-2">{label}</label>
                 <input
                   value={editing[key]}
                   placeholder={ph}
                   onChange={(e) => setEditing({ ...editing, [key]: e.target.value })}
-                  className="w-full rounded-md border border-gray-300 px-3 py-2 text-sm outline-none focus:border-blue-400"
+                  className="mr-field text-sm"
                 />
               </div>
             ))}
           </div>
-          <p className="mt-3 text-xs text-gray-400">
-            姓名、昵称、英文名、邮箱都会用于匹配:标注说话人时输入其中任意一个都归到此人;日历参会人也按这些字段自动对应。
+          <p className="mt-3 text-xs text-muted">
+            姓名、昵称、英文名、邮箱均会用于标注说话人与日历参会人自动匹配。
           </p>
         </Modal>
       )}
@@ -319,38 +330,38 @@ export default function MembersPage() {
           wide
           footer={
             <>
-              <button onClick={() => setMergeOpen(false)} className="rounded-md px-4 py-2 text-sm text-gray-600 hover:bg-gray-100">
+              <button type="button" onClick={() => setMergeOpen(false)} className="mr-btn-secondary">
                 取消
               </button>
-              <button onClick={doMerge} disabled={busy || !mergeTarget} className="flex items-center gap-1.5 rounded-md bg-blue-600 px-4 py-2 text-sm text-white hover:bg-blue-700 disabled:opacity-50">
+              <button type="button" onClick={doMerge} disabled={busy || !mergeTarget} className="mr-btn-primary">
                 {busy && <Loader2 size={14} className="animate-spin" />} 确认合并
               </button>
             </>
           }
         >
-          <p className="mb-2 text-sm text-gray-600">选择保留的主记录(其显示名将作为合并后的姓名):</p>
+          <p className="mb-2.5 text-sm text-ink-2">选择保留的主记录（其显示名将作为合并后的姓名）：</p>
           {selectedMembers.map((m) => (
             <label
               key={m.id}
-              className={`mb-1.5 flex cursor-pointer items-center gap-2 rounded-md border px-3 py-2 ${mergeTarget === m.id ? 'border-blue-400 bg-blue-50/60' : 'border-gray-200'}`}
+              className={`mb-1.5 flex cursor-pointer items-center gap-2 rounded-sm border px-3 py-2 ${mergeTarget === m.id ? 'border-accent-border bg-accent-soft' : 'border-rule'}`}
             >
               <input type="radio" checked={mergeTarget === m.id} onChange={() => setMergeTarget(m.id)} />
-              <span className="text-sm font-medium">{m.name}</span>
-              <span className="text-xs text-gray-400">
-                {[(m.aliases ?? []).join('/'), m.nameEn, m.email].filter(Boolean).join(' · ')}
+              <span className="text-sm font-medium text-ink">{m.name}</span>
+              <span className="text-xs text-muted">
+                {[(m.aliases ?? []).join('/'), m.nameEn, m.email].filter(Boolean).join('  ')}
               </span>
-              <span className="ml-auto text-xs text-gray-400">
-                {m.sampleSeconds > 0 ? `声纹 ${m.sampleSeconds.toFixed(1)}s · ${new Date(m.updatedAt).toLocaleDateString()}` : '无声纹'}
+              <span className="mr-tabular ml-auto text-xs text-muted">
+                {m.sampleSeconds > 0 ? `声纹 ${m.sampleSeconds.toFixed(1)}s` : '无声纹'}
               </span>
             </label>
           ))}
-          <ul className="mt-3 list-disc pl-5 text-xs leading-relaxed text-gray-500">
+          <ul className="mt-3 list-disc pl-5 text-xs leading-relaxed text-ink-2">
             <li>其余成员的姓名、昵称、英文名、邮箱全部并入主记录的常用昵称</li>
-            <li>声纹保留所有记录中<b>最新</b>的一段,其余样本删除</li>
+            <li>声纹保留所有记录中最新的一段，其余样本删除</li>
             <li>历史转录中这些人的说话人标签统一改为主记录的姓名</li>
           </ul>
-          <p className="mt-2 flex items-center gap-1 text-xs text-gray-400">
-            <Check size={12} /> 合并不可撤销,但可以随时重新标注声纹。
+          <p className="mt-2 flex items-center gap-1 text-xs text-muted">
+            <Check size={12} /> 合并不可撤销，但可随时重新标注声纹。
           </p>
         </Modal>
       )}

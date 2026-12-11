@@ -1,51 +1,74 @@
-// Recording view — desktop page.tsx equivalent: full-width transcript
-// column (centered, max-w-750), sticky recording status bar, floating
-// bottom control pill (mic / pause / stop + waveform bars).
-import { CalendarDays, Copy, FileText, Loader2, Mic, MonitorSpeaker, Pause, Play, Plus, RefreshCw, Square } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+// Ciel 自解释会议工作台：左侧今日行程白瓷浮卡 + 右侧随会议生命周期自动切换的三态主卡（会议归档卡 / 待录日程卡 / 即时会议卡）。
+import {
+  ArrowUpRight,
+  CalendarDays,
+  Copy,
+  Eye,
+  FileText,
+  Fingerprint,
+  Loader2,
+  Mic,
+  MonitorSpeaker,
+  Pause,
+  Play,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Square,
+} from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { api, fmtTs, onWSMessage, speakerColor, type CalendarEvent, type Meeting, type Segment, type Speaker } from '../api'
+import { api, fmtTs, onWSMessage, speakerColor, type CalendarEvent, type Comment, type Meeting, type Segment, type Speaker, type Summary } from '../api'
 import { useApp } from '../App'
 import ParticipantPicker from '../components/ParticipantPicker'
+import SummaryPreviewModal from '../components/SummaryPreviewModal'
 import SpeakerEnrollDialog from '../components/SpeakerEnrollDialog'
-import { recorder } from '../recorder'
+import { useSlidingIndicator } from '../components/useSlidingIndicator'
+import { applySummaryRevisions } from '../summaryRevisions'
+import { recorder, useRecorder } from '../recorder'
 
-type Phase = 'idle' | 'starting' | 'recording' | 'paused' | 'stopping'
+/** 把 Markdown 摘要剥离格式符号，提取前 180 字作为首页归档卡的简洁预览 */
+function extractSummaryPreview(md?: string): string {
+  if (!md) return ''
+  const plain = md
+    .replace(/^#{1,6}\s+.*$/gm, '')
+    .replace(/[*_`>#~]/g, '')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (!plain) return ''
+  return plain.length > 180 ? `${plain.slice(0, 180)}…` : plain
+}
 
 export default function RecordingView() {
   const navigate = useNavigate()
-  const { meetings } = useApp()
-  const [phase, setPhase] = useState<Phase>(recorder.state === 'idle' ? 'idle' : 'recording')
+  const { meetings, refetchMeetings } = useApp()
+  const rec = useRecorder()
+  const phase = rec.state
   const [segments, setSegments] = useState<Segment[]>([])
   const [elapsed, setElapsed] = useState(0)
   const [error, setError] = useState('')
   const [tabAudio, setTabAudio] = useState(false)
   const [bars, setBars] = useState([12, 20, 8])
   const [speakers, setSpeakers] = useState<Speaker[]>([])
-  const [meetingContext, setMeetingContext] = useState('')
-  // Today's calendar (subscribed ICS feed): click an event to start with
-  // its title / time / attendees prefilled.
+  const [meetingNotes, setMeetingNotes] = useState('')
   const [calendar, setCalendar] = useState<{ configured: boolean; error?: string; events: CalendarEvent[] } | null>(null)
-  const [selectedEvent, setSelectedEvent] = useState<string | null>(null)
+  const [selectedEventUid, setSelectedEventUid] = useState<string | null>(null)
+  const [selectedMeetingId, setSelectedMeetingId] = useState<string | null>(null)
+  // 当用户针对已录制日程显式点击「另开新录音」时，切到待录准备卡形态
+  const [forceNewForEvent, setForceNewForEvent] = useState(false)
   const [calLoading, setCalLoading] = useState(false)
-  const pendingTitleRef = useRef('')
+  const [archiveSummary, setArchiveSummary] = useState<Summary | null>(null)
+  const [archiveLoading, setArchiveLoading] = useState(false)
+  const [archiveModal, setArchiveModal] = useState<{ title: string; markdown: string } | null>(null)
+  const [preparingPreview, setPreparingPreview] = useState(false)
   const autoPickedRef = useRef(false)
-  // Who is in the room: only their voiceprints ride along. Remembered
-  // across meetings; empty = no voiceprints (raw letter labels).
-  const [participants, setParticipants] = useState<string[]>(() => {
-    try {
-      return JSON.parse(localStorage.getItem('meeting-room-participants') || '[]')
-    } catch {
-      return []
-    }
-  })
+  const [participants, setParticipants] = useState<string[]>([])
   const [labeling, setLabeling] = useState<Segment | null>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
   const stickRef = useRef(true)
   const meetingIdRef = useRef(recorder.meetingId)
 
-  // Render today's calendar instantly from the browser cache, then refresh
-  // from the server (the ICS fetch takes a moment — hence the indicator).
   const loadCalendar = useCallback(async (force = false) => {
     setCalLoading(true)
     try {
@@ -68,112 +91,192 @@ export default function RecordingView() {
         const cached = JSON.parse(raw)
         if (cached.day === new Date().toDateString()) setCalendar(cached.data)
       }
-    } catch {}
+    } catch {
+      // 忽略损坏缓存
+    }
     loadCalendar()
   }, [loadCalendar])
 
   const fmtHM = (ms: number) => new Date(ms).toTimeString().slice(0, 5)
 
-
-  // The event to preselect: the one happening now, else the next one
-  // starting within the day, else the last one that ended.
-  const currentEventIdx = (events: CalendarEvent[]): number => {
-    const now = Date.now()
-    let ongoing = -1
-    let next = -1
-    let past = -1
-    events.forEach((ev, i) => {
-      if (ev.allDay) return
-      if (ev.startMs <= now && now < ev.endMs) {
-        if (ongoing < 0) ongoing = i
-      } else if (ev.startMs > now) {
-        if (next < 0) next = i
-      } else {
-        past = i
+  // 将日历参会人匹配到已有成员库（还原原版约束：不从日历自动新建成员）
+  const matchAttendeesToSpeakers = useCallback(
+    (ev: CalendarEvent): string[] => {
+      const names: string[] = []
+      for (const sp of speakers) {
+        const keys = [sp.name, sp.displayName, sp.nameEn, sp.email, ...(sp.aliases ?? [])]
+          .filter(Boolean)
+          .map((k) => k.toLowerCase())
+        const hit = ev.attendees.some((a) => {
+          const email = (a.email || '').toLowerCase()
+          const name = (a.name || '').toLowerCase()
+          return keys.some((k) => (email && k === email) || (name && k === name))
+        })
+        if (hit) names.push(sp.name)
       }
-    })
-    void past
-    return ongoing >= 0 ? ongoing : next // never preselect a finished event
-  }
+      return names
+    },
+    [speakers],
+  )
 
-  // Prefill title / context from a calendar event and resolve its
-  // attendees to members — unknown ones are created on the fly (profile
-  // only, no voiceprint) so the roster is complete. Returns the applied
-  // values so "start now" needn't wait for state to settle.
-  const applyEvent = async (ev: CalendarEvent) => {
-    setSelectedEvent(ev.uid)
-    pendingTitleRef.current = ev.title
-    let ctx = ev.title
-    if (!ev.allDay) ctx += `\n时间: ${fmtHM(ev.startMs)} – ${fmtHM(ev.endMs)}`
-    if (ev.location) ctx += `\n地点: ${ev.location}`
-    if (ev.attendees.length > 0) ctx += `\n参会人: ${ev.attendees.map((a) => a.name).join('、')}`
-    if (ev.description) ctx += `\n\n${ev.description}`
-    setMeetingContext(ctx)
-
-    // Match attendees against the team roster — never create members from
-    // a calendar invite; the roster is curated in 成员管理.
-    const names: string[] = []
-    for (const sp of speakers) {
-      const keys = [sp.name, ...(sp.aliases ?? []), sp.nameEn, sp.email]
-        .filter(Boolean)
-        .map((k) => k.toLowerCase())
-      const hit = ev.attendees.some((a) => {
-        const email = (a.email || '').toLowerCase()
-        const name = (a.name || '').toLowerCase()
-        return keys.some((k) => k === email || k === name)
-      })
-      if (hit) names.push(sp.name)
+  const timeline = useMemo(() => {
+    const today = new Date().toDateString()
+    const todays = meetings.filter((m) => new Date(m.createdAt).toDateString() === today)
+    const used = new Set<string>()
+    const items: Array<{ key: string; sortMs: number; event?: CalendarEvent; meeting?: Meeting }> = []
+    for (const ev of calendar?.events ?? []) {
+      const m =
+        todays.find((x) => x.calendarUid && x.calendarUid === ev.uid) ??
+        todays.find((x) => {
+          if (x.calendarUid || used.has(x.id)) return false
+          const t = new Date(x.createdAt).getTime()
+          return x.title.trim() === ev.title.trim() && t >= ev.startMs - 30 * 60000 && t <= ev.endMs + 30 * 60000
+        })
+      if (m) used.add(m.id)
+      items.push({ key: ev.uid || ev.title + ev.startMs, sortMs: ev.startMs, event: ev, meeting: m })
     }
-    if (ev.attendees.length > 0) {
-      setParticipants(names)
-      localStorage.setItem('meeting-room-participants', JSON.stringify(names))
+    for (const m of todays) {
+      if (!used.has(m.id)) items.push({ key: m.id, sortMs: new Date(m.createdAt).getTime(), meeting: m })
     }
-    return { title: ev.title, context: ctx, participants: names.length > 0 ? names : undefined, calendarUid: ev.uid }
-  }
+    return items.sort((a, b) => a.sortMs - b.sortMs)
+  }, [calendar, meetings])
 
-  // Auto-select the event happening now (or up next) once the calendar and
-  // member list are loaded.
+  // 选中某个日程：已录制则展示归档卡，未录制则进入待录准备卡（输入框仅放日程描述，留空显示 placeholder）
+  const selectEventItem = useCallback(
+    (ev: CalendarEvent, linked?: Meeting, startFresh = false) => {
+      setError('')
+      setSelectedEventUid(ev.uid)
+      setSelectedMeetingId(linked && !startFresh ? linked.id : null)
+      setForceNewForEvent(startFresh)
+      setMeetingNotes((ev.description ?? '').trim())
+      // 仅在准备为该日程新开录音时，把日程参会人带入表单；查看已归档会议不改动表单状态
+      if (!linked || startFresh) {
+        setParticipants(ev.attendees.length > 0 ? matchAttendeesToSpeakers(ev) : [])
+      }
+    },
+    [matchAttendeesToSpeakers],
+  )
+
+  const selectStandaloneMeeting = useCallback((m: Meeting) => {
+    setError('')
+    setSelectedEventUid(null)
+    setSelectedMeetingId(m.id)
+    setForceNewForEvent(false)
+    setMeetingNotes('')
+  }, [])
+
+  // 打开首页时：仅自动选中「正在进行」或「尚未开始」且未录制的日程；若今日日程都已结束，保持空白即时会议态
   useEffect(() => {
-    if (autoPickedRef.current || phase !== 'idle') return
-    if (!calendar?.configured || calendar.events.length === 0) return
-    if (speakers.length === 0) return // roster not loaded yet — matching would find nobody
-    const idx = currentEventIdx(calendar.events)
-    if (idx < 0) return
+    if (autoPickedRef.current || phase !== 'idle' || !calendar?.events?.length || speakers.length === 0) return
+    const now = Date.now()
+    const pending = timeline.find(
+      (it) => it.event && !it.event.allDay && !it.meeting && (it.event.endMs > now),
+    )
+    if (!pending?.event) return
     autoPickedRef.current = true
-    applyEvent(calendar.events[idx])
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [calendar, phase, speakers])
+    selectEventItem(pending.event, undefined, false)
+  }, [calendar, phase, speakers, timeline, selectEventItem])
+
+  const activeItem = useMemo(() => {
+    if (selectedEventUid) return timeline.find((it) => it.event?.uid === selectedEventUid)
+    if (selectedMeetingId) return timeline.find((it) => it.meeting?.id === selectedMeetingId)
+    return undefined
+  }, [timeline, selectedEventUid, selectedMeetingId])
+
+  const activeEvent = activeItem?.event
+  const archivedMeeting = !forceNewForEvent ? activeItem?.meeting : undefined
+  const isArchivedCard = Boolean(archivedMeeting && archivedMeeting.status !== 'recording')
+  const audioSlider = useSlidingIndicator(tabAudio ? 'tab' : 'mic', `${phase}-${isArchivedCard ? 'a' : 'r'}-${activeEvent?.uid ?? 'i'}`)
+
+  // 当右侧处于「会议归档卡」形态时，异步拉取该会议的纪要用于简洁预览
+  useEffect(() => {
+    if (!archivedMeeting) {
+      setArchiveSummary(null)
+      setArchiveLoading(false)
+      return
+    }
+    let cancelled = false
+    setArchiveLoading(true)
+    api<Summary>(`/meetings/${archivedMeeting.id}/summary`)
+      .then((s) => {
+        if (!cancelled) setArchiveSummary(s)
+      })
+      .catch(() => {
+        if (!cancelled) setArchiveSummary(null)
+      })
+      .finally(() => {
+        if (!cancelled) setArchiveLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [archivedMeeting?.id])
 
   const toggleParticipant = (name: string) => {
-    setParticipants((prev) => {
-      const next = prev.includes(name) ? prev.filter((n) => n !== name) : [...prev, name]
-      localStorage.setItem('meeting-room-participants', JSON.stringify(next))
-      return next
-    })
+    setParticipants((ps) => (ps.includes(name) ? ps.filter((p) => p !== name) : [...ps, name]))
   }
 
-  // Waveform eye-candy + elapsed timer, mirrors desktop's 300ms randomizer.
   useEffect(() => {
-    if (phase !== 'recording' && phase !== 'paused') return
+    meetingIdRef.current = rec.meetingId
+  }, [rec.meetingId])
+
+  useEffect(() => {
+    if (phase !== 'recording' && phase !== 'paused') {
+      if (phase === 'idle') setElapsed(0)
+      return
+    }
+    setElapsed(recorder.elapsedMs)
     const t = setInterval(() => {
-      if (phase === 'recording') setBars([8 + Math.random() * 16, 8 + Math.random() * 16, 8 + Math.random() * 16])
+      if (recorder.state === 'recording') {
+        setBars([8 + Math.random() * 16, 8 + Math.random() * 16, 8 + Math.random() * 16])
+      }
       setElapsed(recorder.elapsedMs)
     }, 300)
     return () => clearInterval(t)
   }, [phase])
 
-  // Live transcript stream for the in-flight meeting.
+  // 当页面挂载或重新切回工作台且录音仍在进行时，从正确接口恢复已有字幕，绝不因 undefined 崩溃。
+  useEffect(() => {
+    if (rec.state === 'idle' || !rec.meetingId) {
+      if (rec.state === 'idle') setSegments([])
+      return
+    }
+    let cancelled = false
+    api<Segment[]>(`/meetings/${rec.meetingId}/transcript`)
+      .then((list) => {
+        if (!cancelled && Array.isArray(list)) setSegments(list)
+      })
+      .catch(() => {
+        // 保留当前已有字幕，避免瞬时网络抖动清空界面
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [rec.meetingId, rec.state])
+
   useEffect(
     () =>
       onWSMessage((msg) => {
-        if (msg.type === 'live-transcript' && msg.meetingId === meetingIdRef.current && msg.segments) {
-          setSegments((prev) => [
-            ...prev,
-            ...msg.segments!.map((s, i) => ({ id: prev.length + i, ...s }) as Segment),
-          ])
+        const activeId = recorder.meetingId || meetingIdRef.current
+        if (msg.type === 'live-transcript' && activeId && msg.meetingId === activeId && Array.isArray(msg.segments)) {
+          const incoming = msg.segments
+          setSegments((prev) => {
+            const seen = new Set(prev.map((s) => s.id))
+            const appended = incoming
+              .map((seg, idx): Segment => ({
+                id: seg.id ?? prev.length + idx,
+                startMs: seg.startMs,
+                endMs: seg.endMs,
+                speaker: seg.speaker,
+                text: seg.text,
+                windowIdx: seg.windowIdx,
+              }))
+              .filter((s) => !seen.has(s.id))
+            return appended.length > 0 ? [...prev, ...appended] : prev
+          })
         }
-        if (msg.type === 'live-error' && msg.meetingId === meetingIdRef.current) {
-          setError('转录出错(录音继续,可稍后重转): ' + msg.error)
+        if (msg.type === 'live-error' && activeId && msg.meetingId === activeId) {
+          setError('转录出错(录音继续,可稍后重转): ' + (msg.error ?? ''))
         }
       }),
     [],
@@ -183,38 +286,75 @@ export default function RecordingView() {
     if (stickRef.current && scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight
   }, [segments])
 
+  // 开录时自动拼装完整 AI 上下文：日程元数据（成员中文名映射）+ 用户补充议程
+  const buildFullContext = useCallback(
+    (ev: CalendarEvent | undefined, notes: string): string => {
+      const parts: string[] = []
+      if (ev) {
+        parts.push(ev.title)
+        if (!ev.allDay) parts.push(`时间: ${fmtHM(ev.startMs)} – ${fmtHM(ev.endMs)}`)
+        if (ev.location) parts.push(`地点: ${ev.location}`)
+        if (ev.attendees.length > 0) {
+          const displayAttendees = ev.attendees.map((a) => {
+            const email = (a.email || '').toLowerCase()
+            const name = (a.name || '').toLowerCase()
+            const hit = speakers.find((sp) => {
+              const keys = [sp.name, sp.displayName, sp.nameEn, sp.email, ...(sp.aliases ?? [])]
+                .filter(Boolean)
+                .map((k) => k.toLowerCase())
+              return keys.some((k) => (email && k === email) || (name && k === name))
+            })
+            return hit ? hit.name : a.name || a.email
+          })
+          parts.push(`参会人: ${displayAttendees.join('、')}`)
+        }
+      }
+      const trimmedNotes = notes.trim()
+      if (trimmedNotes) {
+        if (parts.length > 0) parts.push('')
+        parts.push(trimmedNotes)
+      }
+      return parts.join('\n')
+    },
+    [speakers],
+  )
+
   const start = useCallback(
-    async (ov?: { title?: string; context?: string; participants?: string[]; calendarUid?: string }) => {
+    async (ov?: { title?: string; context?: string; participants?: string[]; calendarUid?: string; resumeMeetingId?: string }) => {
       if (recorder.state !== 'idle') return
       setError('')
-      setPhase('starting')
       try {
         const now = new Date()
         const p = (n: number) => String(n).padStart(2, '0')
         const title =
-          ov?.title || pendingTitleRef.current || `会议 ${p(now.getMonth() + 1)}-${p(now.getDate())} ${p(now.getHours())}:${p(now.getMinutes())}`
-        recorder.onStopped = (id) => navigate(`/meeting/${id}?source=recording`)
-        // Language comes from 设置 → 转录服务; the server fills the default.
+          ov?.title ||
+          activeEvent?.title ||
+          `会议 ${p(now.getMonth() + 1)}-${p(now.getDate())} ${p(now.getHours())}:${p(now.getMinutes())}`
         const valid = new Set(speakers.map((s) => s.name))
+        const fullContext = ov?.context ?? buildFullContext(activeEvent, meetingNotes)
         const id = await recorder.start({
           title,
           language: '',
           tabAudio,
-          participants: (ov?.participants ?? participants).filter((p) => valid.has(p)),
-          context: (ov?.context ?? meetingContext).trim(),
-          calendarUid: ov?.calendarUid ?? selectedEvent ?? '',
+          participants: (ov?.participants ?? participants).filter((pName) => valid.has(pName)),
+          context: fullContext,
+          calendarUid: ov?.calendarUid ?? (ov?.resumeMeetingId ? '' : activeEvent?.uid ?? ''),
+          resumeMeetingId: ov?.resumeMeetingId,
         })
         meetingIdRef.current = id
-        setSegments([])
-        setMeetingContext('')
-        pendingTitleRef.current = ''
-        setPhase('recording')
-      } catch (e: any) {
-        setError(e.message)
-        setPhase('idle')
+        if (ov?.resumeMeetingId) {
+          const existing = await api<Segment[]>(`/meetings/${ov.resumeMeetingId}/transcript`).catch(() => [])
+          setSegments(Array.isArray(existing) ? existing : [])
+        } else {
+          setSegments([])
+        }
+        setMeetingNotes('')
+        refetchMeetings()
+      } catch (e: unknown) {
+        setError(e instanceof Error ? e.message : String(e))
       }
     },
-    [tabAudio, navigate, speakers, participants, meetingContext, selectedEvent],
+    [tabAudio, speakers, participants, meetingNotes, activeEvent, buildFullContext, refetchMeetings],
   )
 
   useEffect(() => {
@@ -224,7 +364,6 @@ export default function RecordingView() {
   }, [start])
 
   const stop = () => {
-    setPhase('stopping')
     recorder.stop()
   }
 
@@ -240,288 +379,795 @@ export default function RecordingView() {
     stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 100
   }
 
-  // Merge today's calendar events with today's recordings: an event that
-  // was recorded shows as one row; ad-hoc recordings are inserted by time.
-  const timeline = (() => {
-    const today = new Date().toDateString()
-    const todays = meetings.filter((m) => new Date(m.createdAt).toDateString() === today)
-    const used = new Set<string>()
-    const items: Array<{ key: string; sortMs: number; event?: CalendarEvent; meeting?: Meeting }> = []
-    for (const ev of calendar?.events ?? []) {
-      // Exact link first; older recordings (made before linking existed)
-      // fall back to same title started within the event's window.
-      const m =
-        todays.find((x) => x.calendarUid && x.calendarUid === ev.uid) ??
-        todays.find((x) => {
-          if (x.calendarUid || used.has(x.id)) return false
-          const t = new Date(x.createdAt).getTime()
-          return x.title.trim() === ev.title.trim() && t >= ev.startMs - 30 * 60000 && t <= ev.endMs + 30 * 60000
-        })
-      if (m) used.add(m.id)
-      items.push({ key: ev.uid || ev.title + ev.startMs, sortMs: ev.startMs, event: ev, meeting: m })
-    }
-    for (const m of todays) {
-      if (!used.has(m.id)) items.push({ key: m.id, sortMs: new Date(m.createdAt).getTime(), meeting: m })
-    }
-    return items.sort((a, b) => a.sortMs - b.sortMs)
-  })()
+  const resetToBlank = () => {
+    setError('')
+    setSelectedEventUid(null)
+    setSelectedMeetingId(null)
+    setForceNewForEvent(false)
+    setMeetingNotes('')
+    setParticipants([])
+  }
 
   const recordingActive = phase === 'recording' || phase === 'paused'
 
-  const controlPill = (
-        <div className="flex items-center gap-3 rounded-full bg-white px-5 py-3 shadow-lg ring-1 ring-gray-200">
-          {phase === 'idle' || phase === 'starting' ? (
-            <>
-              <button
-                onClick={() => setTabAudio(!tabAudio)}
-                title={tabAudio ? '将同时采集标签页音频' : '仅采集麦克风(点击加录标签页音频)'}
-                className={`flex h-9 w-9 items-center justify-center rounded-full border ${tabAudio ? 'border-blue-500 bg-blue-50 text-blue-600' : 'border-gray-200 text-gray-400 hover:text-gray-600'}`}
-              >
-                <MonitorSpeaker size={16} />
-              </button>
-              <button
-                onClick={() => start()}
-                disabled={phase === 'starting'}
-                title="开始录音"
-                className="flex h-12 w-12 items-center justify-center rounded-full bg-red-500 text-white shadow hover:bg-red-600 disabled:opacity-60"
-              >
-                {phase === 'starting' ? (
-                  <span className="h-5 w-5 animate-spin rounded-full border-2 border-white border-t-transparent" />
-                ) : (
-                  <Mic size={20} />
-                )}
-              </button>
-            </>
-          ) : phase === 'stopping' ? (
-            <span className="flex items-center gap-2 px-2 text-sm text-gray-500">
-              <span className="h-4 w-4 animate-spin rounded-full border-2 border-gray-300 border-t-gray-600" />
-              正在停止…
-            </span>
-          ) : (
-            <>
-              <button
-                onClick={() => (phase === 'paused' ? (recorder.resume(), setPhase('recording')) : (recorder.pause(), setPhase('paused')))}
-                title={phase === 'paused' ? '继续' : '暂停'}
-                className="flex h-10 w-10 items-center justify-center rounded-full border-2 border-gray-300 text-gray-600 hover:bg-gray-50"
-              >
-                {phase === 'paused' ? <Play size={16} /> : <Pause size={16} />}
-              </button>
-              <button
-                onClick={stop}
-                title="停止录音"
-                className="flex h-10 w-10 items-center justify-center rounded-full bg-red-500 text-white hover:bg-red-600"
-              >
-                <Square size={14} />
-              </button>
-              <div className="flex h-6 items-end gap-1 px-1">
-                {bars.map((h, i) => (
-                  <span
-                    key={i}
-                    style={{ height: `${phase === 'paused' ? 6 : h}px` }}
-                    className={`w-1 rounded transition-all ${phase === 'paused' ? 'bg-orange-500 opacity-60' : 'bg-red-500'}`}
-                  />
-                ))}
-              </div>
-            </>
-          )}
+  const nowHM = useMemo(() => {
+    const d = new Date()
+    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+  }, [])
+
+  const todayHeader = useMemo(() => {
+    const now = new Date()
+    const wk = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][now.getDay()]
+    return {
+      md: `${now.getMonth() + 1}/${now.getDate()}`,
+      wk,
+    }
+  }, [])
+
+  const eventDurationMin = useMemo(() => {
+    if (!activeEvent || activeEvent.allDay) return null
+    return Math.max(1, Math.round((activeEvent.endMs - activeEvent.startMs) / 60000))
+  }, [activeEvent])
+
+  const archivedDurationMin = useMemo(() => {
+    if (!archivedMeeting?.durationSeconds) return null
+    return Math.max(1, Math.round(archivedMeeting.durationSeconds / 60))
+  }, [archivedMeeting])
+
+  const archivedParticipants = useMemo(() => {
+    if (!archivedMeeting?.participants?.length) return []
+    return archivedMeeting.participants
+      .map((name) => speakers.find((sp) => sp.name === name))
+      .filter((sp): sp is Speaker => Boolean(sp))
+  }, [archivedMeeting, speakers])
+
+  const summaryPreview = useMemo(() => extractSummaryPreview(archiveSummary?.content), [archiveSummary?.content])
+
+  const openArchivePreview = async () => {
+    if (!archivedMeeting || !archiveSummary?.content || preparingPreview) return
+    setPreparingPreview(true)
+    try {
+      const comments = await api<Comment[]>(`/meetings/${archivedMeeting.id}/comments`).catch(() => [])
+      const { text } = applySummaryRevisions(archiveSummary.content, comments)
+      setArchiveModal({ title: archivedMeeting.title, markdown: text })
+    } finally {
+      setPreparingPreview(false)
+    }
+  }
+
+  const liveControlPill = (
+    <div className="flex items-center gap-3 rounded-full border border-rule-soft bg-surface/95 px-5 py-2.5 shadow-float backdrop-blur-md">
+      {phase === 'stopping' ? (
+        <span className="flex items-center gap-2 px-2 text-sm text-ink-2">
+          <Loader2 size={15} className="animate-spin text-accent" />
+          正在保存并补全最后一段转录…
+        </span>
+      ) : phase === 'starting' ? (
+        <div className="flex items-center gap-3 px-1">
+          <span className="flex items-center gap-2 text-sm text-ink-2">
+            <Loader2 size={15} className="animate-spin text-accent" />
+            正在请求麦克风并连接服务…
+          </span>
+          <button type="button" onClick={stop} className="mr-btn-secondary h-9 px-3.5 text-xs">
+            取消
+          </button>
         </div>
+      ) : (
+        <>
+          <button
+            type="button"
+            onClick={() => (phase === 'paused' ? void recorder.resume() : void recorder.pause())}
+            title={phase === 'paused' ? '继续录音' : '暂停录音'}
+            aria-label={phase === 'paused' ? '继续录音' : '暂停录音'}
+            className="mr-icon-btn h-10 w-10"
+          >
+            {phase === 'paused' ? <Play size={16} /> : <Pause size={16} />}
+          </button>
+          <div className="flex h-7 items-center gap-1 px-1" aria-hidden="true">
+            {bars.map((h, i) => (
+              <span
+                key={i}
+                className={`h-7 w-1 origin-center rounded-full transition-transform duration-150 ${
+                  phase === 'paused' ? 'bg-rule-strong' : 'bg-accent'
+                }`}
+                style={{ transform: `scaleY(${phase === 'paused' ? 0.22 : Math.max(0.22, Math.min(1, h / 28))})` }}
+              />
+            ))}
+          </div>
+          <span className="mr-display-num min-w-[68px] text-center text-xl text-ink">{fmtTs(elapsed)}</span>
+          <button type="button" onClick={stop} className="mr-btn-primary h-10 px-5">
+            <Square size={12} fill="currentColor" />
+            结束并生成纪要
+          </button>
+        </>
+      )}
+    </div>
   )
 
   return (
-    <div className="flex h-full flex-col">
-      {/* Header — copy action; transcription language lives in 设置 */}
-      {segments.length > 0 && (
-        <div className="flex items-center justify-end gap-2 border-b border-gray-200 bg-white px-4 py-2">
-          <button onClick={copyAll} className="flex items-center gap-1.5 rounded-md border border-gray-200 px-3 py-1.5 text-sm text-gray-600 hover:bg-gray-50">
-            <Copy size={14} /> 复制
-          </button>
-        </div>
-      )}
+    <div className="flex min-h-0 flex-1 overflow-hidden px-5 pb-5 pt-1">
+      {phase === 'idle' ? (
+        <div className="flex min-h-0 flex-1 gap-4 overflow-hidden">
+          {/* 左侧：今日行程白瓷浮卡 */}
+          <aside className="mr-porcelain flex w-[312px] shrink-0 flex-col overflow-hidden">
+            <div className="flex items-center justify-between px-5 pb-3 pt-5">
+              <div className="flex items-baseline gap-2.5">
+                <span className="mr-display-num text-[28px] leading-none text-ink">{todayHeader.md}</span>
+                <span className="text-xs font-medium text-muted">今日日程</span>
+                <span className="text-xs text-muted">{todayHeader.wk}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => loadCalendar(true)}
+                disabled={calLoading}
+                title="刷新今日日历"
+                aria-label="刷新今日日历"
+                className="mr-icon-btn h-8 w-8"
+              >
+                <RefreshCw size={13} strokeWidth={1.75} className={calLoading ? 'animate-spin' : 'mr-refresh-nudge'} />
+              </button>
+            </div>
 
-      {/* Body: calendar column (idle) + transcript column */}
-      <div className="flex min-h-0 flex-1">
-      {/* Today's timeline (idle only): calendar events and today's
-          recordings merged into one chronological column. */}
-      {phase === 'idle' && (
-        <div className="hidden w-80 shrink-0 flex-col border-r border-gray-200 bg-white lg:flex">
-          <div className="flex items-center gap-2 border-b border-gray-100 px-3 py-2">
-            <CalendarDays size={15} className="text-blue-500" />
-            <span className="text-sm font-medium text-gray-700">今天</span>
-            <span className="ml-auto flex items-center gap-1.5 text-xs text-gray-400">
-              {calLoading ? (
-                <span className="flex items-center gap-1 text-blue-500">
-                  <Loader2 size={12} className="animate-spin" /> 同步日历…
-                </span>
-              ) : (
-                <>
-                  {new Date().toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'short' })}
-                  <button
-                    onClick={() => loadCalendar(true)}
-                    title="立即同步 Google 日历"
-                    className="rounded p-0.5 text-gray-400 hover:bg-gray-100 hover:text-blue-600"
-                  >
-                    <RefreshCw size={12} />
-                  </button>
-                </>
+            <div className="custom-scrollbar flex-1 space-y-2 overflow-y-auto px-3.5 pb-4">
+              {calendar?.error && (
+                <div className="rounded-md bg-warn-soft px-3.5 py-2.5 text-xs text-warn">
+                  日历读取失败：{calendar.error}
+                </div>
               )}
-            </span>
-          </div>
-          <div className="custom-scrollbar min-h-0 flex-1 overflow-y-auto p-2">
-            {calendar?.error && (
-              <p className="mb-2 rounded-md bg-red-50 px-2.5 py-1.5 text-xs text-red-600">日历读取失败:{calendar.error}</p>
-            )}
-            {timeline.length === 0 && (
-              <p className="flex items-center justify-center gap-1.5 py-10 text-center text-xs text-gray-400">
-                {calLoading && !calendar ? (
-                  <>
-                    <Loader2 size={12} className="animate-spin" /> 正在读取日历…
-                  </>
-                ) : calendar?.configured ? (
-                  '今天还没有日程和录音'
-                ) : (
-                  '今天还没有录音'
-                )}
-              </p>
-            )}
-            {timeline.map((it) => {
-              const ev = it.event
-              const mt = it.meeting
-              const active = ev && selectedEvent === ev.uid
-              const live = mt?.status === 'recording'
-              return (
-                <div
-                  key={it.key}
-                  onClick={() => (mt ? navigate(`/meeting/${mt.id}`) : ev && applyEvent(ev))}
-                  className={`group mb-1.5 cursor-pointer rounded-md border px-2.5 py-2 ${active ? 'border-blue-400 bg-blue-50/60' : 'border-gray-100 hover:border-gray-300'}`}
-                >
-                  <div className="flex items-center gap-2">
-                    <span className={`shrink-0 text-xs font-medium ${mt ? 'text-gray-400' : 'text-blue-600'}`}>
-                      {ev ? (ev.allDay ? '全天' : `${fmtHM(ev.startMs)}–${fmtHM(ev.endMs)}`) : fmtHM(new Date(mt!.createdAt).getTime())}
-                    </span>
-                    <span className="min-w-0 flex-1 truncate text-sm text-gray-800">{ev?.title || mt?.title}</span>
-                    {live ? (
-                      <span className="pulse-dot h-2 w-2 shrink-0 rounded-full bg-red-500" title="录音中" />
-                    ) : mt ? (
-                      <FileText size={12} className="shrink-0 text-gray-300" />
-                    ) : (
-                      <button
-                        onClick={async (e) => {
-                          e.stopPropagation()
-                          start(await applyEvent(ev!))
-                        }}
-                        title="以此日程开始录音"
-                        className="shrink-0 rounded-full bg-red-500 p-1.5 text-white opacity-0 hover:bg-red-600 group-hover:opacity-100"
-                      >
-                        <Mic size={12} />
-                      </button>
+
+              {timeline.map(({ key, event: ev, meeting: m }) => {
+                const now = Date.now()
+                const ongoing = ev ? !ev.allDay && ev.startMs <= now && now < ev.endMs : false
+                const isSelected = ev
+                  ? selectedEventUid === ev.uid
+                  : Boolean(m && selectedMeetingId === m.id && !selectedEventUid)
+
+                if (ev) {
+                  return (
+                    <div
+                      key={key}
+                      onClick={() => selectEventItem(ev, m, false)}
+                      className={`mr-schedule-item group relative cursor-pointer rounded-md px-3.5 py-3 ${
+                        isSelected ? 'bg-accent-soft' : 'bg-surface-raised/65 hover:bg-paper'
+                      }`}
+                    >
+                      {isSelected && (
+                        <span aria-hidden="true" className="mr-bar-grow absolute bottom-3 left-0 top-3 w-[3px] rounded-r-full bg-accent" />
+                      )}
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          {ongoing && <span className="h-2 w-2 rounded-full bg-success-dot pulse-dot" />}
+                          <span className={`mr-tabular text-xs font-medium ${isSelected || ongoing ? 'text-accent' : 'text-muted'}`}>
+                            {ev.allDay ? '全天' : `${fmtHM(ev.startMs)} – ${fmtHM(ev.endMs)}`}
+                          </span>
+                        </div>
+                        {m && (
+                          <span className="mr-tabular inline-flex items-center gap-1 rounded-full bg-surface px-2 py-0.5 text-[11px] font-medium text-accent shadow-control">
+                            <FileText size={10} />
+                            {Math.max(1, Math.round((m.durationSeconds ?? 0) / 60))}m
+                          </span>
+                        )}
+                      </div>
+                      <div className="mt-1.5 truncate text-[13.5px] font-medium text-ink">{ev.title}</div>
+                      {(ev.attendees.length > 0 || ev.location) && (
+                        <div className="mt-1.5 flex items-center gap-2.5 text-[11px] text-muted">
+                          {ev.attendees.length > 0 && <span className="shrink-0">{ev.attendees.length} 人</span>}
+                          {ev.location && <span className="truncate">{ev.location}</span>}
+                        </div>
+                      )}
+                    </div>
+                  )
+                }
+
+                if (m) {
+                  return (
+                    <div
+                      key={key}
+                      onClick={() => selectStandaloneMeeting(m)}
+                      className={`mr-schedule-item relative cursor-pointer rounded-md px-3.5 py-3 ${
+                        isSelected ? 'bg-accent-soft' : 'bg-surface-raised/65 hover:bg-paper'
+                      }`}
+                    >
+                      {isSelected && (
+                        <span aria-hidden="true" className="mr-bar-grow absolute bottom-3 left-0 top-3 w-[3px] rounded-r-full bg-accent" />
+                      )}
+                      <div className="flex items-center justify-between gap-2">
+                        <span className={`mr-tabular text-xs font-medium ${isSelected ? 'text-accent' : 'text-muted'}`}>
+                          {fmtHM(new Date(m.createdAt).getTime())}
+                        </span>
+                        <span className="mr-tabular inline-flex items-center gap-1 rounded-full bg-surface px-2 py-0.5 text-[11px] font-medium text-accent shadow-control">
+                          <FileText size={10} />
+                          {Math.max(1, Math.round((m.durationSeconds ?? 0) / 60))}m
+                        </span>
+                      </div>
+                      <div className="mt-1.5 truncate text-[13.5px] font-medium text-ink">{m.title}</div>
+                    </div>
+                  )
+                }
+                return null
+              })}
+
+              {calendar && timeline.length === 0 && !calendar.error && (
+                <div className="flex flex-col items-center gap-2 py-12 text-center text-xs text-muted">
+                  <CalendarDays size={20} strokeWidth={1.5} className="text-rule-strong" />
+                  <span>{calendar.configured ? '今日暂无日程安排' : '未配置日历订阅'}</span>
+                </div>
+              )}
+            </div>
+
+            <div className="border-t border-rule-soft p-3.5">
+              <button type="button" onClick={resetToBlank} className="mr-btn-secondary w-full text-xs">
+                <Plus size={14} strokeWidth={1.75} />
+                新建空白会议
+              </button>
+            </div>
+          </aside>
+
+          {/* 右侧：悬浮于云雾舞台中的 Ciel 三态自解释主卡 */}
+          <section className="custom-scrollbar relative flex min-h-0 flex-1 overflow-y-auto px-4 py-2">
+            {isArchivedCard && archivedMeeting ? (
+              /* ========== 形态 A：已录制日程 → 会议归档卡（只读回顾 + 查看纪要 / 继续追加录音） ========== */
+              <div
+                key={`archived-${archivedMeeting.id}`}
+                className="mr-porcelain mr-card-swap m-auto w-full max-w-[700px] space-y-6 p-7"
+              >
+                <div>
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5">
+                      <span className="text-xs font-medium text-muted">会议归档</span>
+                      <span className="inline-flex items-center gap-1.5 rounded-full bg-success-soft px-2.5 py-0.5 text-[11px] font-medium text-success">
+                        <span className="h-1.5 w-1.5 rounded-full bg-success-dot" />
+                        {archivedMeeting.status === 'processing' ? '转录处理中' : '已完成录制'}
+                      </span>
+                    </div>
+                    {activeEvent?.location && (
+                      <span className="max-w-[260px] truncate text-xs text-muted">{activeEvent.location}</span>
                     )}
                   </div>
-                  <p className="mt-0.5 truncate text-[11px] text-gray-400">
-                    {mt
-                      ? `已录制${mt.durationSeconds ? ` · ${Math.round(mt.durationSeconds / 60)} 分钟` : ''}${ev ? ' · 来自日程' : ''}`
-                      : [ev!.attendees.length > 0 ? `${ev!.attendees.length} 人` : '', ev!.location].filter(Boolean).join(' · ')}
-                  </p>
+
+                  {/* 双端轻盈时刻 + 已完成声学弧线 */}
+                  <div className="mt-5 grid grid-cols-[minmax(0,1fr)_minmax(180px,1.25fr)_minmax(0,1fr)] items-center gap-4">
+                    <div className="min-w-0">
+                      <div className="mr-display-num text-[40px] leading-none text-ink">
+                        {activeEvent && !activeEvent.allDay
+                          ? fmtHM(activeEvent.startMs)
+                          : fmtHM(new Date(archivedMeeting.createdAt).getTime())}
+                      </div>
+                      <div className="mt-2 truncate text-xs font-medium text-ink-2">开始时刻</div>
+                    </div>
+
+                    <div className="flex flex-col items-center">
+                      <span className="mr-tabular mb-1.5 inline-flex items-center gap-1.5 rounded-full bg-obsidian px-3 py-1 text-[11px] font-medium text-obsidian-ink shadow-obsidian">
+                        <FileText size={11} strokeWidth={1.8} />
+                        {archivedDurationMin ? `已录制 ${archivedDurationMin} 分钟` : '已保存录音'}
+                      </span>
+                      <svg viewBox="0 0 240 52" className="h-[52px] w-full overflow-visible" aria-hidden="true">
+                        <defs>
+                          <linearGradient id="cielDoneFill" x1="0" y1="0" x2="0" y2="1">
+                            <stop offset="0%" stopColor="var(--color-accent)" stopOpacity="0.22" />
+                            <stop offset="100%" stopColor="var(--color-accent)" stopOpacity="0.02" />
+                          </linearGradient>
+                          <linearGradient id="cielDoneStroke" x1="0" y1="0" x2="1" y2="0">
+                            <stop offset="0%" stopColor="var(--color-success-dot)" />
+                            <stop offset="100%" stopColor="var(--color-accent)" />
+                          </linearGradient>
+                        </defs>
+                        <path
+                          d="M 10 42 C 42 42, 46 14, 120 14 C 194 14, 198 42, 230 42 L 230 48 L 10 48 Z"
+                          fill="url(#cielDoneFill)"
+                        />
+                        <path
+                          d="M 10 42 C 42 42, 46 14, 120 14 C 194 14, 198 42, 230 42"
+                          fill="none"
+                          stroke="url(#cielDoneStroke)"
+                          strokeWidth="2.2"
+                          strokeLinecap="round"
+                          className="mr-arc-stroke"
+                        />
+                        <circle cx="10" cy="42" r="3.5" fill="var(--color-success-dot)" />
+                        <circle cx="230" cy="42" r="3.5" fill="var(--color-accent)" />
+                      </svg>
+                    </div>
+
+                    <div className="min-w-0 text-right">
+                      <div className="mr-display-num text-[40px] leading-none text-ink">
+                        {activeEvent && !activeEvent.allDay
+                          ? fmtHM(activeEvent.endMs)
+                          : fmtHM(new Date(archivedMeeting.createdAt).getTime() + (archivedMeeting.durationSeconds ?? 0) * 1000)}
+                      </div>
+                      <div className="mt-2 truncate text-xs font-medium text-muted">结束时刻</div>
+                    </div>
+                  </div>
                 </div>
-              )
-            })}
+
+                {/* 只读回顾区：参会人声纹 + 纪要摘要预览（无表单输入框） */}
+                <div className="space-y-4 border-t border-rule-soft pt-5">
+                  {archivedParticipants.length > 0 && (
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-medium text-muted">本场参会声纹</span>
+                        <span className="mr-tabular text-xs text-muted">{archivedParticipants.length} 人</span>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {archivedParticipants.map((sp) => (
+                          <span
+                            key={sp.id}
+                            className="inline-flex items-center gap-1.5 rounded-full border border-accent-border bg-accent-soft px-3 py-1 text-[12.5px] font-medium text-accent"
+                          >
+                            <Fingerprint size={11} className={sp.sampleSeconds > 0 ? '' : 'opacity-35'} />
+                            {sp.displayName || sp.name}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  <div
+                    role={archiveSummary?.content ? 'button' : undefined}
+                    tabIndex={archiveSummary?.content ? 0 : undefined}
+                    onClick={archiveSummary?.content ? openArchivePreview : undefined}
+                    onKeyDown={
+                      archiveSummary?.content
+                        ? (e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault()
+                              void openArchivePreview()
+                            }
+                          }
+                        : undefined
+                    }
+                    className={`rounded-md border px-4 py-3.5 ${
+                      archiveSummary?.content
+                        ? 'mr-row-card group cursor-pointer border-transparent bg-surface-raised/85 hover:border-accent-border hover:bg-surface'
+                        : 'border-transparent bg-surface-raised/85'
+                    }`}
+                  >
+                    <div className="mb-2 flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-medium text-muted">纪要摘要预览</span>
+                        {archiveSummary?.status === 'completed' && (
+                          <span className="rounded-full bg-accent-soft px-2 py-0.5 text-[11px] font-medium text-accent">
+                            已就绪
+                          </span>
+                        )}
+                      </div>
+                      {archiveSummary?.content && (
+                        <span className="inline-flex items-center gap-1 text-[11.5px] font-medium text-muted transition-colors group-hover:text-accent">
+                          {preparingPreview ? (
+                            <Loader2 size={12} className="animate-spin text-accent" />
+                          ) : (
+                            <Eye size={12} strokeWidth={1.8} />
+                          )}
+                          预览完整 Markdown
+                        </span>
+                      )}
+                    </div>
+                    {archiveLoading ? (
+                      <div className="flex items-center gap-2 py-2 text-xs text-muted">
+                        <Loader2 size={13} className="animate-spin text-accent" />
+                        读取纪要摘要…
+                      </div>
+                    ) : summaryPreview ? (
+                      <p className="text-[13.5px] leading-relaxed text-ink-2">{summaryPreview}</p>
+                    ) : (
+                      <p className="text-xs text-muted">
+                        {archiveSummary?.status === 'generating'
+                          ? 'AI 正在生成会议纪要，可点击下方进入详情查看进度。'
+                          : '暂无纪要摘要，点击下方「查看完整纪要」可查看转录或生成纪要。'}
+                      </p>
+                    )}
+                  </div>
+                </div>
+
+                {/* 标志性 Ciel 天蓝丝绒归档卡 */}
+                <div className="mr-ciel-pass p-6">
+                  <div className="flex items-start justify-between gap-4">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-medium text-pass-muted">会议归档卡</span>
+                        <span className="rounded-full bg-surface/70 px-2.5 py-0.5 text-[11px] font-medium text-pass-ink">
+                          {archivedMeeting.source === 'live' ? '实时录音' : '导入音频'}
+                        </span>
+                      </div>
+                      <h1 className="mt-1.5 truncate font-display text-[21px] font-medium tracking-[-0.02em] text-pass-ink">
+                        {archivedMeeting.title}
+                      </h1>
+                    </div>
+                  </div>
+
+                  <div className="mr-pass-divider mt-4 grid grid-cols-3 gap-4 py-4">
+                    <div>
+                      <div className="text-[11px] font-medium text-pass-muted">录制时长</div>
+                      <div className="mt-1 flex items-baseline gap-1.5">
+                        <span className="mr-display-num text-[24px] leading-none text-pass-ink">
+                          {archivedDurationMin ? `${archivedDurationMin}m` : '—'}
+                        </span>
+                        <span className="text-xs text-pass-muted">有效音频</span>
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[11px] font-medium text-pass-muted">参会声纹</div>
+                      <div className="mt-1 flex items-baseline gap-1.5">
+                        <span className="mr-display-num text-[24px] leading-none text-pass-ink">
+                          {archivedMeeting.participants?.length ?? 0}
+                        </span>
+                        <span className="text-xs text-pass-muted">位成员</span>
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[11px] font-medium text-pass-muted">智能纪要</div>
+                      <div className="mt-1 flex items-baseline gap-1.5">
+                        <span className="mr-display-num text-[24px] leading-none text-pass-ink">
+                          {archiveSummary?.status === 'completed'
+                            ? 'Ready'
+                            : archiveSummary?.status === 'generating'
+                              ? 'Run'
+                              : 'Idle'}
+                        </span>
+                        <span className="text-xs text-pass-muted">
+                          {archiveSummary?.status === 'completed'
+                            ? '已生成'
+                            : archiveSummary?.status === 'generating'
+                              ? '生成中'
+                              : '待生成'}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="mr-pass-divider flex flex-wrap items-center justify-between gap-3 pt-4">
+                    <div className="flex flex-wrap items-center gap-2">
+                      {archivedMeeting.source === 'live' && archivedMeeting.status !== 'processing' && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            start({
+                              title: archivedMeeting.title,
+                              resumeMeetingId: archivedMeeting.id,
+                              participants: archivedMeeting.participants,
+                            })
+                          }
+                          className="mr-pass-seg mr-pass-seg-active h-10 px-4"
+                        >
+                          <Mic size={13} strokeWidth={1.8} />
+                          继续追加录音
+                        </button>
+                      )}
+                      {activeEvent && (
+                        <button
+                          type="button"
+                          onClick={() => selectEventItem(activeEvent, archivedMeeting, true)}
+                          className="mr-pass-seg h-10 px-3.5 hover:bg-surface/45"
+                        >
+                          <RotateCcw size={13} strokeWidth={1.75} />
+                          另开新录音
+                        </button>
+                      )}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => navigate(`/meeting/${archivedMeeting.id}`)}
+                      className="mr-pass-cta"
+                    >
+                      查看完整纪要
+                      <ArrowUpRight size={15} strokeWidth={1.8} className="mr-arrow-nudge" />
+                    </button>
+                  </div>
+                </div>
+
+                {error && (
+                  <div role="alert" className="rounded-md border border-danger-border bg-danger-soft px-4 py-2.5 text-sm text-danger">
+                    {error}
+                  </div>
+                )}
+              </div>
+            ) : (
+              /* ========== 形态 B & C：待录日程准备卡 / 空白即时会议卡 ========== */
+              <div
+                key={`ready-${activeEvent?.uid ?? 'instant'}-${forceNewForEvent ? 'fresh' : 'std'}`}
+                className="mr-porcelain mr-card-swap m-auto w-full max-w-[700px] space-y-6 p-7"
+              >
+                <div>
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5">
+                      <span className="text-xs font-medium text-muted">
+                        {activeEvent ? '待录日程' : '即时会议'}
+                      </span>
+                      <span className="inline-flex items-center gap-1.5 rounded-full bg-surface-raised px-2.5 py-0.5 text-[11px] font-medium text-ink-2">
+                        <span className="h-1.5 w-1.5 rounded-full bg-success-dot" />
+                        {activeEvent ? '行程已同步' : '随时开始'}
+                      </span>
+                    </div>
+
+                    {activeEvent?.location && (
+                      <span className="max-w-[260px] truncate text-xs text-muted">{activeEvent.location}</span>
+                    )}
+                  </div>
+
+                  {/* 双端超大轻盈时刻 + 声学弧线 */}
+                  <div className="mt-5 grid grid-cols-[minmax(0,1fr)_minmax(180px,1.25fr)_minmax(0,1fr)] items-center gap-4">
+                    <div className="min-w-0">
+                      <div className="mr-display-num text-[40px] leading-none text-ink">
+                        {activeEvent && !activeEvent.allDay ? fmtHM(activeEvent.startMs) : nowHM}
+                      </div>
+                      <div className="mt-2 truncate text-xs font-medium text-ink-2">
+                        {activeEvent ? '计划开始' : '当前时刻'}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-col items-center">
+                      <span className="mr-tabular mb-1.5 inline-flex items-center gap-1.5 rounded-full bg-obsidian px-3 py-1 text-[11px] font-medium text-obsidian-ink shadow-obsidian">
+                        <Mic size={11} strokeWidth={1.8} />
+                        {eventDurationMin ? `${eventDurationMin} 分钟行程` : '实时监听就绪'}
+                      </span>
+                      <svg viewBox="0 0 240 52" className="h-[52px] w-full overflow-visible" aria-hidden="true">
+                        <defs>
+                          <linearGradient id="cielWaveFill" x1="0" y1="0" x2="0" y2="1">
+                            <stop offset="0%" stopColor="var(--color-accent)" stopOpacity="0.18" />
+                            <stop offset="100%" stopColor="var(--color-accent)" stopOpacity="0.01" />
+                          </linearGradient>
+                          <linearGradient id="cielWaveStroke" x1="0" y1="0" x2="1" y2="0">
+                            <stop offset="0%" stopColor="var(--color-success-dot)" />
+                            <stop offset="50%" stopColor="var(--color-accent)" />
+                            <stop offset="100%" stopColor="var(--color-accent-border)" />
+                          </linearGradient>
+                        </defs>
+                        <path
+                          d="M 10 42 C 42 42, 46 14, 120 14 C 194 14, 198 42, 230 42 L 230 48 L 10 48 Z"
+                          fill="url(#cielWaveFill)"
+                        />
+                        <path
+                          d="M 10 42 C 42 42, 46 14, 120 14 C 194 14, 198 42, 230 42"
+                          fill="none"
+                          stroke="url(#cielWaveStroke)"
+                          strokeWidth="2"
+                          strokeLinecap="round"
+                          className="mr-arc-stroke"
+                        />
+                        <circle cx="10" cy="42" r="3.5" fill="var(--color-surface)" stroke="var(--color-success-dot)" strokeWidth="2" />
+                        <circle cx="120" cy="14" r="3.5" fill="var(--color-surface)" stroke="var(--color-accent)" strokeWidth="2" />
+                        <circle cx="230" cy="42" r="3.5" fill="var(--color-surface)" stroke="var(--color-accent-border)" strokeWidth="2" />
+                      </svg>
+                    </div>
+
+                    <div className="min-w-0 text-right">
+                      <div className="mr-display-num text-[40px] leading-none text-ink">
+                        {activeEvent && !activeEvent.allDay ? fmtHM(activeEvent.endMs) : '00:00'}
+                      </div>
+                      <div className="mt-2 truncate text-xs font-medium text-muted">
+                        {activeEvent ? '计划结束' : '待命计时'}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* 中段：参会人声纹 + 纯净的补充议程框（不重复填充邮箱与时间，开录时自动拼接给 AI） */}
+                <div className="space-y-4 border-t border-rule-soft pt-5">
+                  <div className="flex flex-col gap-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-medium text-muted">参会人声纹识别名单</span>
+                      <span className="mr-tabular text-xs text-muted">已选 {participants.length} 人</span>
+                    </div>
+                    <ParticipantPicker speakers={speakers} selected={participants} onToggle={toggleParticipant} />
+                  </div>
+
+                  <div>
+                    <label htmlFor="meeting-context-input" className="mb-1.5 block text-xs font-medium text-muted">
+                      补充议程与关键词（可选）
+                    </label>
+                    <textarea
+                      id="meeting-context-input"
+                      value={meetingNotes}
+                      onChange={(e) => setMeetingNotes(e.target.value)}
+                      placeholder={
+                        activeEvent
+                          ? '可选填写本次会议议程、背景或专有名词（时间、地点与成员姓名已自动关联，开录时一并提供给 AI）'
+                          : '可直接粘贴会议议程、背景信息、专有名词或相关链接，供 AI 纪要生成参考…'
+                      }
+                      rows={4}
+                      className="mr-field resize-none rounded-md border-rule-soft bg-surface-raised/85 px-4 py-3 text-[13.5px] leading-relaxed"
+                    />
+                  </div>
+                </div>
+
+                {/* 标志性 Ciel 天蓝丝绒控制卡 */}
+                <div className="mr-ciel-pass p-6">
+                  <div className="flex items-start justify-between gap-4">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-medium text-pass-muted">会议声学卡</span>
+                        <span className="rounded-full bg-surface/70 px-2.5 py-0.5 text-[11px] font-medium text-pass-ink">
+                          {tabAudio ? '双轨收音' : '实时收音'}
+                        </span>
+                      </div>
+                      <h1 className="mt-1.5 truncate font-display text-[21px] font-medium tracking-[-0.02em] text-pass-ink">
+                        {activeEvent ? activeEvent.title : '准备开始新会议'}
+                      </h1>
+                    </div>
+                  </div>
+
+                  <div className="mr-pass-divider mt-4 grid grid-cols-3 gap-4 py-4">
+                    <div>
+                      <div className="text-[11px] font-medium text-pass-muted">参会声纹</div>
+                      <div className="mt-1 flex items-baseline gap-1.5">
+                        <span className="mr-display-num text-[24px] leading-none text-pass-ink">{participants.length}</span>
+                        <span className="text-xs text-pass-muted">位成员</span>
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[11px] font-medium text-pass-muted">收音模式</div>
+                      <div key={tabAudio ? '2ch' : '1ch'} className="mr-tab-in mt-1 flex items-baseline gap-1.5">
+                        <span className="mr-display-num text-[24px] leading-none text-pass-ink">
+                          {tabAudio ? '2ch' : '1ch'}
+                        </span>
+                        <span className="text-xs text-pass-muted">{tabAudio ? '麦 + 标签页' : '仅麦克风'}</span>
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[11px] font-medium text-pass-muted">智能纪要</div>
+                      <div className="mt-1 flex items-baseline gap-1.5">
+                        <span className="mr-display-num text-[24px] leading-none text-pass-ink">Auto</span>
+                        <span className="text-xs text-pass-muted">停录即生成</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="mr-pass-divider flex flex-wrap items-center justify-between gap-3 pt-4">
+                    <div ref={audioSlider.containerRef} className="mr-pass-rail" role="group" aria-label="收音来源">
+                      <span
+                        aria-hidden="true"
+                        className="mr-pass-seg-indicator"
+                        style={{
+                          width: audioSlider.indicator.w,
+                          transform: `translateX(${audioSlider.indicator.x}px)`,
+                          opacity: audioSlider.indicator.ready ? 1 : 0,
+                        }}
+                      />
+                      <button
+                        ref={audioSlider.registerItem('mic')}
+                        type="button"
+                        onClick={() => setTabAudio(false)}
+                        aria-pressed={!tabAudio}
+                        className={`mr-pass-seg ${!tabAudio ? 'mr-pass-seg-active' : ''}`}
+                      >
+                        <Mic size={13} strokeWidth={1.75} />
+                        仅麦克风
+                      </button>
+                      <button
+                        ref={audioSlider.registerItem('tab')}
+                        type="button"
+                        onClick={() => setTabAudio(true)}
+                        aria-pressed={tabAudio}
+                        className={`mr-pass-seg ${tabAudio ? 'mr-pass-seg-active' : ''}`}
+                      >
+                        <MonitorSpeaker size={13} strokeWidth={1.75} />
+                        麦克风 + 标签页音频
+                      </button>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => start()}
+                      disabled={phase !== 'idle'}
+                      className="mr-pass-cta"
+                    >
+                      <span className="flex h-2.5 w-2.5 items-center justify-center rounded-full bg-danger" aria-hidden="true" />
+                      开始监听录音
+                    </button>
+                  </div>
+                </div>
+
+                {error && (
+                  <div role="alert" className="rounded-md border border-danger-border bg-danger-soft px-4 py-2.5 text-sm text-danger">
+                    {error}
+                  </div>
+                )}
+              </div>
+            )}
+          </section>
+        </div>
+      ) : (
+        /* 录制中实时字幕视图 */
+        <div className="mr-porcelain mr-page-in relative flex min-h-0 flex-1 flex-col overflow-hidden">
+          <div className="flex items-center justify-between border-b border-rule-soft px-6 py-3.5">
+            <div className="flex items-center gap-3">
+              <span className={`h-2.5 w-2.5 rounded-full ${phase === 'paused' ? 'bg-warn' : 'bg-danger pulse-dot'}`} />
+              <span className="font-display text-sm font-semibold text-ink">
+                {phase === 'starting'
+                  ? '正在启动实时转录引擎…'
+                  : phase === 'paused'
+                    ? '录音已暂停'
+                    : phase === 'stopping'
+                      ? '正在保存录音…'
+                      : '实时转录中'}
+              </span>
+              {rec.meetingTitle && (
+                <span className="max-w-[320px] truncate text-sm font-medium text-ink-2">· {rec.meetingTitle}</span>
+              )}
+              {rec.isResume && (
+                <span className="rounded-full bg-accent-soft px-2 py-0.5 text-[11px] font-medium text-accent">
+                  续录中
+                </span>
+              )}
+              {recordingActive && (
+                <span className="mr-tabular rounded-full bg-obsidian px-2.5 py-0.5 text-xs font-medium text-obsidian-ink">
+                  {fmtTs(elapsed)}
+                </span>
+              )}
+            </div>
+            {segments.length > 0 && (
+              <button type="button" onClick={copyAll} className="mr-btn-secondary h-8 px-3 text-xs">
+                <Copy size={13} />
+                复制全文
+              </button>
+            )}
           </div>
-          <button
-            onClick={() => {
-              setSelectedEvent(null)
-              pendingTitleRef.current = ''
-              setMeetingContext('')
-              setParticipants([])
-              localStorage.setItem('meeting-room-participants', '[]')
-            }}
-            className="m-2 flex items-center justify-center gap-1.5 rounded-md border border-dashed border-gray-300 py-2 text-sm text-gray-500 hover:border-blue-400 hover:text-blue-600"
-          >
-            <Plus size={14} /> 新建会议
-          </button>
+
+          {error && (
+            <div className="border-b border-danger-border bg-danger-soft px-6 py-2 text-xs text-danger">
+              {error}
+            </div>
+          )}
+          <div ref={scrollRef} onScroll={onScroll} className="custom-scrollbar flex-1 overflow-y-auto px-6 pb-28 pt-6">
+            <div className="mx-auto max-w-3xl">
+              {segments.length === 0 ? (
+                <div className="flex flex-col items-center gap-3 py-24 text-center">
+                  <div className="flex h-12 w-12 items-center justify-center rounded-full bg-accent-soft text-accent">
+                    {phase === 'starting' ? <Loader2 size={20} className="animate-spin" /> : <Mic size={20} />}
+                  </div>
+                  <p className="text-sm font-medium text-ink">
+                    {phase === 'starting' ? '正在启动麦克风并拉起语音模型…' : '正在聆听会议发言…'}
+                  </p>
+                  <p className="text-xs text-muted">系统将按分段实时输出说话人与字幕，点击说话人标签可随时更正姓名</p>
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  {segments.map((s) => (
+                    <div key={s.id} className="mr-seg-in flex items-baseline gap-4 rounded-md px-3 py-1.5 transition-colors hover:bg-surface-raised">
+                      <span className="mr-tabular w-12 shrink-0 font-mono text-xs text-muted">{fmtTs(s.startMs)}</span>
+                      {s.speaker && (
+                        <button
+                          type="button"
+                          onClick={() => setLabeling(s)}
+                          title="点击标注说话人姓名"
+                          className={`min-w-[56px] shrink-0 text-left text-xs font-semibold hover:underline ${speakerColor(s.speaker)}`}
+                        >
+                          {s.speaker}
+                        </button>
+                      )}
+                      <p className="flex-1 text-[14.5px] leading-relaxed text-ink">{s.text}</p>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="pointer-events-none absolute inset-x-0 bottom-6 flex justify-center">
+            <div className="mr-float-up pointer-events-auto">{liveControlPill}</div>
+          </div>
         </div>
       )}
 
-      {/* Transcript body */}
-      <div ref={scrollRef} onScroll={onScroll} className="custom-scrollbar min-h-0 flex-1 overflow-y-auto pb-40">
-        <div className="mx-auto w-11/12 max-w-[750px] pt-4">
-          {recordingActive && (
-            <div className="sticky top-0 z-10 mb-3 flex items-center gap-2 rounded-md bg-white/90 px-3 py-2 text-sm shadow-sm backdrop-blur">
-              <span className={`h-2.5 w-2.5 rounded-full ${phase === 'paused' ? 'bg-orange-500' : 'pulse-dot bg-red-500'}`} />
-              <span className="font-medium text-gray-700">
-                {phase === 'paused' ? '已暂停' : '录音中'} • {fmtTs(elapsed)}
-              </span>
-              <span className="ml-auto text-xs text-gray-400">字幕按窗口滚动出现,有几分钟延迟</span>
-            </div>
-          )}
+      {archiveModal && (
+        <SummaryPreviewModal
+          meetingTitle={archiveModal.title}
+          markdown={archiveModal.markdown}
+          onClose={() => setArchiveModal(null)}
+        />
+      )}
 
-          {error && <div className="mb-3 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{error}</div>}
-
-          {segments.length === 0 && !recordingActive && phase !== 'stopping' && (
-            <div className="mt-24 text-center text-gray-400">
-              <p className="text-lg font-medium text-gray-500">欢迎使用 Meeting Room</p>
-              {speakers.length > 0 && (
-                <div className="mx-auto mt-8 max-w-md text-left">
-                  <p className="mb-2 text-xs font-medium text-gray-400">参会人</p>
-                  <ParticipantPicker speakers={speakers} selected={participants} onToggle={toggleParticipant} />
-                </div>
-              )}
-              <div className="mx-auto mt-5 max-w-md">
-                <p className="mb-2 text-left text-xs font-medium text-gray-400">会议背景(可选,给 AI 提供上下文)</p>
-                <textarea
-                  value={meetingContext}
-                  onChange={(e) => setMeetingContext(e.target.value)}
-                  placeholder={'可直接粘贴日历邀请、议程、参会人名单等'}
-                  rows={7}
-                  className="w-full resize-y rounded-md border border-gray-200 px-3 py-2 text-left text-sm leading-relaxed outline-none focus:border-blue-400"
-                />
-              </div>
-              <div className="mt-6 flex justify-center">{controlPill}</div>
-            </div>
-          )}
-          {segments.length === 0 && recordingActive && (
-            <div className="mt-24 flex flex-col items-center gap-2 text-gray-400">
-              <span className="pulse-dot h-3 w-3 rounded-full bg-red-400" />
-              <p className="text-sm">{phase === 'paused' ? '录音已暂停' : '正在聆听…'}</p>
-            </div>
-          )}
-          {phase === 'stopping' && (
-            <div className="mt-8 text-center text-sm text-gray-500">正在保存并补全最后一段转录…即将跳转</div>
-          )}
-
-          {segments.map((s, i) => (
-            <div key={s.id} className={`mb-1 flex gap-3 px-1 py-1 ${i === segments.length - 1 ? 'rounded-lg border border-gray-200 bg-gray-100 px-3 py-2' : ''}`}>
-              <span className="min-w-[50px] pt-0.5 text-xs text-gray-400">{fmtTs(s.startMs)}</span>
-              {s.speaker && (
-                <button
-                  onClick={() => setLabeling(s)}
-                  title="标注说话人:登记声纹后,后续实时字幕自动显示真名"
-                  className="w-[60px] shrink-0 break-all rounded pt-0.5 text-left text-sm font-semibold leading-tight hover:underline"
-                  style={{ color: speakerColor(s.speaker) }}
-                >
-                  {s.speaker}
-                </button>
-              )}
-              <span className="text-base leading-relaxed text-gray-800">{s.text}</span>
-            </div>
-          ))}
-          {recordingActive && segments.length > 0 && (
-            <div className="flex items-center gap-2 px-1 py-3 text-sm text-gray-400">
-              <span className="pulse-dot h-2 w-2 rounded-full bg-red-400" /> 聆听中…
-            </div>
-          )}
-        </div>
-      </div>
-      </div>
-
-      {labeling && meetingIdRef.current && (
+      {labeling && (rec.meetingId || meetingIdRef.current) && (
         <SpeakerEnrollDialog
-          meetingId={meetingIdRef.current}
+          meetingId={rec.meetingId || meetingIdRef.current}
           segment={labeling}
           counts={{
             all: segments.filter((s) => s.speaker === labeling.speaker).length,
             window: segments.filter((s) => s.speaker === labeling.speaker && s.windowIdx === labeling.windowIdx).length,
           }}
           onClose={() => setLabeling(null)}
-          onEnrolled={(name, scope) =>
+          onEnrolled={(name, scope) => {
             setSegments((prev) =>
               prev.map((s) => {
                 const hit =
@@ -533,14 +1179,10 @@ export default function RecordingView() {
                 return hit ? { ...s, speaker: name } : s
               }),
             )
-          }
+            setLabeling(null)
+            refetchMeetings()
+          }}
         />
-      )}
-
-      {/* Recording controls float only while a session is live; when idle
-          they sit right after the meeting form. */}
-      {phase !== 'idle' && phase !== 'starting' && (
-        <div className="absolute bottom-10 left-1/2 z-20 -translate-x-1/2">{controlPill}</div>
       )}
     </div>
   )

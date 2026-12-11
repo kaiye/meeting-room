@@ -1,0 +1,111 @@
+/* Hallmark · shape: app screen · genre: modern-minimal · theme: ciel-porcelain (custom, user ref) · posture: committed · redesign: full · scope: app · v2.0.0 */
+/* Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V5 · weakest: S, upgraded from flat blue-bordered form box into Ciel porcelain floating cards, aviation-light typographic telemetry, watercolor sky-azure silk pass card, and floating capsule navigation */
+
+:root {
+  /* Fonts */
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
+  --font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", "Hiragino Sans GB", system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace;
+
+  /* Cloud porcelain stage & floating ceramic surfaces (OKLCH, glacial blue-silver mist) */
+  --color-paper: oklch(95.4% 0.008 248);
+  --color-paper-2: oklch(92.8% 0.011 248);
+  --color-paper-3: oklch(89.6% 0.014 248);
+  --color-surface: oklch(99.7% 0.002 248);
+  --color-surface-raised: oklch(98.4% 0.005 248);
+  --color-surface-glass: oklch(100% 0 0 / 0.62);
+  --color-surface-glass-strong: oklch(100% 0 0 / 0.88);
+  --color-backdrop: oklch(19% 0.024 254 / 0.28);
+
+  /* Ink, obsidian pill & gossamer hairlines */
+  --color-ink: oklch(19.5% 0.022 254);
+  --color-ink-2: oklch(42.5% 0.018 250);
+  --color-muted: oklch(56.5% 0.015 248);
+  --color-obsidian: oklch(18.5% 0.018 258);
+  --color-obsidian-hover: oklch(24.5% 0.022 256);
+  --color-obsidian-ink: oklch(98.8% 0.004 248);
+  --color-rule: oklch(91.2% 0.009 248);
+  --color-rule-soft: oklch(94.4% 0.006 248);
+  --color-rule-strong: oklch(82.5% 0.014 248);
+
+  /* Ciel Sky-Azure accent (light watercolor sky + crisp high-contrast ink) */
+  --color-accent: oklch(49.0% 0.175 254);
+  --color-accent-hover: oklch(44.0% 0.185 254);
+  --color-accent-ink: oklch(99.5% 0.002 248);
+  --color-accent-soft: oklch(95.6% 0.028 249);
+  --color-accent-soft-hover: oklch(92.5% 0.044 249);
+  --color-accent-border: oklch(85.5% 0.062 250);
+  --color-accent-ring: oklch(52% 0.17 254 / 0.28);
+  --color-focus: oklch(51% 0.19 254);
+
+  /* Ciel Silk Pass tokens (watercolor sky-blue boarding pass card) */
+  --color-pass-ink: oklch(21.0% 0.044 255);
+  --color-pass-muted: oklch(37.5% 0.056 252);
+  --color-pass-hairline: oklch(100% 0 0 / 0.44);
+  --color-pass-glass: oklch(100% 0 0 / 0.42);
+  --color-pass-glass-hover: oklch(100% 0 0 / 0.62);
+  --color-pass-chip: oklch(100% 0 0 / 0.94);
+  --color-pass-border: oklch(90% 0.045 248 / 0.85);
+  --color-glass-border: oklch(100% 0 0 / 0.78);
+
+  /* Signature Ciel gradients */
+  --gradient-stage: radial-gradient(120% 80% at 50% 0%, oklch(97.6% 0.006 248) 0%, oklch(94.8% 0.010 248) 100%);
+  --gradient-ciel-pass: linear-gradient(166deg, oklch(92.8% 0.042 246) 0%, oklch(86.4% 0.082 250) 52%, oklch(76.6% 0.132 254) 100%);
+  --gradient-ciel-mist: linear-gradient(180deg, oklch(96.8% 0.024 248) 0%, oklch(99.6% 0.003 248) 100%);
+  --gradient-sky-pill: linear-gradient(180deg, oklch(60.0% 0.165 253) 0%, oklch(52.5% 0.180 255) 100%);
+
+  /* Semantic states */
+  --color-success: oklch(54.0% 0.155 156);
+  --color-success-dot: oklch(64.0% 0.175 156);
+  --color-success-soft: oklch(95.6% 0.028 156);
+  --color-success-border: oklch(85.5% 0.062 156);
+  --color-danger: oklch(55.5% 0.195 24);
+  --color-danger-hover: oklch(49.5% 0.205 24);
+  --color-danger-soft: oklch(95.8% 0.024 24);
+  --color-danger-border: oklch(86.0% 0.065 24);
+  --color-warn: oklch(58.0% 0.145 72);
+  --color-warn-soft: oklch(96.4% 0.032 82);
+  --color-warn-border: oklch(87.0% 0.068 78);
+
+  /* Spacing scale */
+  --space-3xs: 2px;
+  --space-2xs: 4px;
+  --space-xs: 8px;
+  --space-sm: 12px;
+  --space-md: 16px;
+  --space-lg: 24px;
+  --space-xl: 40px;
+
+  /* Concentric radii (generous Ciel porcelain curves) */
+  --radius-xs: 8px;
+  --radius-sm: 12px;
+  --radius-md: 16px;
+  --radius-lg: 22px;
+  --radius-xl: 28px;
+  --radius-pill: 9999px;
+
+  /* Diffused porcelain shadows (airy, zero heavy outlines) */
+  --shadow-control: 0 1px 2px oklch(24% 0.025 252 / 0.05), 0 0 0 1px oklch(24% 0.02 252 / 0.05);
+  --shadow-primary: 0 8px 20px -8px oklch(48% 0.18 254 / 0.45), inset 0 1px 0 oklch(100% 0 0 / 0.26);
+  --shadow-obsidian: 0 10px 22px -10px oklch(18% 0.02 258 / 0.48), inset 0 1px 0 oklch(100% 0 0 / 0.14);
+  --shadow-card: 0 18px 44px -26px oklch(24% 0.032 252 / 0.14), 0 2px 10px -4px oklch(24% 0.02 252 / 0.05), inset 0 1px 0 oklch(100% 0 0 / 0.9);
+  --shadow-float: 0 24px 56px -22px oklch(20% 0.035 252 / 0.22), 0 2px 12px -4px oklch(22% 0.02 252 / 0.06);
+  --shadow-sky: 0 20px 44px -22px oklch(50% 0.15 254 / 0.36), inset 0 1px 0 oklch(100% 0 0 / 0.78);
+  --shadow-chip: 0 3px 10px -3px oklch(24% 0.04 252 / 0.16), 0 1px 2px oklch(24% 0.02 252 / 0.06);
+
+  /* Motion */
+  --dur-micro: 140ms;
+  --dur-short: 220ms;
+  --dur-modal: 210ms;
+  --dur-arc: 680ms;
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-silk: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-spring: cubic-bezier(0.16, 1, 0.3, 1);
+
+  /* Z layers */
+  --z-base: 1;
+  --z-raised: 10;
+  --z-dropdown: 100;
+  --z-sticky: 200;
+  --z-modal: 400;
+}

@@ -1,171 +1,353 @@
-// Global top bar: the old sidebar's functions folded into icons — record /
-// import / history dropdown / settings. The workspace below gets the full
-// width for the transcript | comments | summary three-pane layout.
-import { FileText, History, Mic, Search, Settings, Trash2, Upload, Users, X } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+// Ciel 云端白瓷顶栏：轻盈品牌抬头、居中同级路由胶囊导航条、全局录音指示与快捷停止、按需 ASR 状态胶囊与圆形工具按钮。
+import { AlertCircle, AudioLines, History, Loader2, Mic, Power, RefreshCw, Settings, Square, Upload, Users, X } from 'lucide-react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
-import { api, type Meeting } from '../api'
+import { api, fmtTs, onWSMessage, type ASRStatus } from '../api'
 import { useApp } from '../App'
-import Modal from './Modal'
-
-const statusDot: Record<string, string> = {
-  recording: 'bg-red-500 pulse-dot',
-  processing: 'bg-amber-400 pulse-dot',
-  failed: 'bg-red-300',
-}
+import { recorder, useRecorder } from '../recorder'
 
 export default function TopBar() {
   const { meetings, refetchMeetings, openSettings, openImport } = useApp()
   const navigate = useNavigate()
   const location = useLocation()
-  const [historyOpen, setHistoryOpen] = useState(false)
-  const [search, setSearch] = useState('')
-  const [deleting, setDeleting] = useState<Meeting | null>(null)
-  const historyRef = useRef<HTMLDivElement>(null)
+  const rec = useRecorder()
+  const [asr, setAsr] = useState<ASRStatus | null>(null)
+  const [asrBusy, setAsrBusy] = useState(false)
+  const [asrErr, setAsrErr] = useState('')
+  const [recElapsed, setRecElapsed] = useState(0)
 
-  const activeId = location.pathname.startsWith('/meeting/') ? location.pathname.split('/')[2] : null
-
-  const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase()
-    if (!q) return meetings
-    return meetings.filter((m) => m.title.toLowerCase().includes(q))
-  }, [meetings, search])
-
-  useEffect(() => {
-    const h = (e: MouseEvent) => {
-      if (historyRef.current && !historyRef.current.contains(e.target as Node)) setHistoryOpen(false)
+  const refreshASR = useCallback(async (clearErr = false) => {
+    try {
+      const st = await api<ASRStatus>('/asr/status')
+      setAsr(st)
+      if (st.lastError) setAsrErr(st.lastError)
+      else if (clearErr) setAsrErr('')
+    } catch {
+      // 忽略瞬时网络抖动，保持上次状态
     }
-    document.addEventListener('mousedown', h)
-    return () => document.removeEventListener('mousedown', h)
   }, [])
 
-  const doDelete = async () => {
-    if (!deleting) return
-    await api(`/meetings/${deleting.id}`, { method: 'DELETE' })
-    if (activeId === deleting.id) navigate('/')
-    setDeleting(null)
-    refetchMeetings()
+  useEffect(() => {
+    refreshASR(true)
+    const unsub = onWSMessage((msg) => {
+      if (msg.type === 'asr-status' && msg.asr) {
+        setAsr(msg.asr)
+        if (msg.asr.lastError) setAsrErr(msg.asr.lastError)
+        else setAsrErr('')
+      }
+    })
+    const timer = window.setInterval(() => refreshASR(false), 30000)
+    return () => {
+      unsub()
+      clearInterval(timer)
+    }
+  }, [refreshASR])
+
+  // 全局录音胶囊实时计时，无论当前处于哪个页面都能准确看到已录时长。
+  useEffect(() => {
+    if (rec.state !== 'recording' && rec.state !== 'paused') {
+      setRecElapsed(0)
+      return
+    }
+    setRecElapsed(recorder.elapsedMs)
+    const timer = window.setInterval(() => setRecElapsed(recorder.elapsedMs), 500)
+    return () => clearInterval(timer)
+  }, [rec.state])
+
+  // 提示横幅 8 秒后自动消退，避免长期占位。
+  useEffect(() => {
+    if (!asrErr) return
+    const t = window.setTimeout(() => setAsrErr(''), 8000)
+    return () => clearTimeout(t)
+  }, [asrErr])
+
+  const toggleASR = async () => {
+    if (!asr || asrBusy || asr.starting) return
+    if (asr.running && rec.state !== 'idle') {
+      setAsrErr('当前有正在进行的实时录音，请先停止录音后再关闭转录引擎')
+      return
+    }
+    setAsrBusy(true)
+    setAsrErr('')
+    try {
+      const next = await api<ASRStatus>(asr.running ? '/asr/stop' : '/asr/start', { method: 'POST' })
+      setAsr(next)
+      setAsrErr(next.lastError || '')
+    } catch (e: unknown) {
+      setAsrErr(e instanceof Error ? e.message : String(e))
+      await refreshASR(false)
+    } finally {
+      setAsrBusy(false)
+    }
   }
 
+  const formatMem = (mb?: number) => {
+    if (!mb || mb <= 0) return ''
+    return mb >= 1024 ? `${(mb / 1024).toFixed(1)}\u00A0GB` : `${mb}\u00A0MB`
+  }
+
+  const isHome = location.pathname === '/'
+  const isHistory = location.pathname === '/history' || location.pathname.startsWith('/meeting/')
+  const isMembers = location.pathname === '/members'
+  const activeTab = isHome ? 'home' : isHistory ? 'history' : isMembers ? 'members' : 'home'
+
+  const navRef = useRef<HTMLElement>(null)
+  const homeBtnRef = useRef<HTMLButtonElement>(null)
+  const historyBtnRef = useRef<HTMLButtonElement>(null)
+  const membersBtnRef = useRef<HTMLButtonElement>(null)
+  const [indicator, setIndicator] = useState<{ x: number; w: number; ready: boolean }>({ x: 0, w: 0, ready: false })
+
+  useLayoutEffect(() => {
+    const syncIndicator = () => {
+      const target =
+        activeTab === 'home'
+          ? homeBtnRef.current
+          : activeTab === 'history'
+            ? historyBtnRef.current
+            : membersBtnRef.current
+      if (!target) return
+      setIndicator({ x: target.offsetLeft, w: target.offsetWidth, ready: true })
+    }
+    syncIndicator()
+    const navEl = navRef.current
+    if (!navEl || typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(syncIndicator)
+    ro.observe(navEl)
+    return () => ro.disconnect()
+  }, [activeTab, meetings.length, rec.state])
+  const isRecordingActive = rec.state !== 'idle'
+  const bannerError = asrErr || rec.error
+
+  const todayLabel = useMemo(() => {
+    const now = new Date()
+    const wk = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][now.getDay()]
+    return `${now.getMonth() + 1}月${now.getDate()}日 ${wk}`
+  }, [])
+
   return (
-    <div className="flex h-12 shrink-0 items-center gap-2 border-b border-gray-200 bg-white px-4">
-      <button onClick={() => navigate('/')} className="flex items-center gap-2" title="主页">
-        <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-blue-600 text-sm font-bold text-white">M</span>
-        <span className="text-base font-semibold">Meeting Room</span>
+    <header className="relative z-sticky flex h-[58px] shrink-0 items-center justify-between gap-4 px-5">
+      {/* 左侧品牌 + 日期微标 */}
+      <button
+        type="button"
+        onClick={() => navigate('/')}
+        aria-label="返回 Meeting Room 主页"
+        className="flex items-center gap-2.5 rounded-full py-1 pl-1 pr-3 transition-colors hover:bg-surface/70"
+      >
+        <span
+          className="flex h-7 w-7 items-center justify-center rounded-full bg-surface text-accent shadow-control"
+          aria-hidden="true"
+        >
+          <AudioLines size={15} strokeWidth={1.75} />
+        </span>
+        <span className="font-display text-[15px] font-semibold tracking-[-0.02em] text-ink">Meeting Room</span>
+        <span className="hidden text-xs text-muted sm:inline">{todayLabel}</span>
       </button>
 
-      <span className="ml-auto flex items-center gap-1">
+      {/* 居中 Ciel 浮动胶囊导航条（带丝绒滑动高亮药丸指示器） */}
+      <nav ref={navRef} aria-label="主导航" className="mr-nav-dock">
+        <span
+          aria-hidden="true"
+          className="mr-nav-indicator"
+          style={{
+            width: indicator.w,
+            transform: `translateX(${indicator.x}px)`,
+            opacity: indicator.ready ? 1 : 0,
+          }}
+        />
         <button
-          onClick={openImport}
-          title="导入音频"
-          className="flex h-8 w-8 items-center justify-center rounded-md text-gray-500 hover:bg-gray-100 hover:text-gray-700"
+          ref={homeBtnRef}
+          type="button"
+          onClick={() => navigate('/')}
+          aria-current={isHome ? 'page' : undefined}
+          className={`mr-nav-item mr-nav-item-sliding min-w-[92px] justify-center ${isHome ? 'mr-nav-item-active' : ''}`}
         >
-          <Upload size={17} />
-        </button>
-
-        <div ref={historyRef} className="relative">
-          <button
-            onClick={() => setHistoryOpen(!historyOpen)}
-            title="历史会议"
-            className={`flex h-8 w-8 items-center justify-center rounded-md hover:bg-gray-100 ${historyOpen ? 'bg-gray-100 text-gray-700' : 'text-gray-500 hover:text-gray-700'}`}
-          >
-            <History size={17} />
-          </button>
-          {historyOpen && (
-            <div className="absolute right-0 top-full z-30 mt-1 w-80 rounded-md border border-gray-200 bg-white shadow-lg">
-              <div className="relative border-b border-gray-100 p-2">
-                <Search size={14} className="absolute left-4 top-4 text-gray-400" />
-                <input
-                  autoFocus
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  placeholder="搜索会议..."
-                  className="w-full rounded-md border border-gray-200 py-1.5 pl-8 pr-7 text-sm outline-none focus:border-blue-400"
-                />
-                {search && (
-                  <button onClick={() => setSearch('')} className="absolute right-4 top-3.5 text-gray-400 hover:text-gray-600">
-                    <X size={14} />
-                  </button>
-                )}
-              </div>
-              <div className="custom-scrollbar max-h-[60vh] overflow-y-auto p-1.5">
-                {filtered.map((m) => (
-                  <div
-                    key={m.id}
-                    onClick={() => {
-                      navigate(`/meeting/${m.id}`)
-                      setHistoryOpen(false)
-                    }}
-                    className={`group flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm ${activeId === m.id ? 'bg-blue-100 text-blue-700' : 'text-gray-700 hover:bg-gray-100'}`}
-                    title={m.title}
-                  >
-                    <span
-                      className="relative flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-gray-100"
-                      title={m.source === 'live' ? '实时录音' : '导入音频'}
-                    >
-                      {m.source === 'live' ? <Mic size={12} className="text-red-400" /> : <FileText size={12} className="text-gray-500" />}
-                      {statusDot[m.status] && (
-                        <span className={`absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full ${statusDot[m.status]}`} />
-                      )}
-                    </span>
-                    <span className="min-w-0 flex-1 truncate">{m.title}</span>
-                    {/* Renaming lives on the meeting page's title, where the
-                        content being named is actually visible. */}
-                    <span className="hidden shrink-0 gap-0.5 group-hover:flex">
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          setDeleting(m)
-                        }}
-                        className="rounded p-1 text-gray-400 hover:bg-red-100 hover:text-red-600"
-                      >
-                        <Trash2 size={12} />
-                      </button>
-                    </span>
-                  </div>
-                ))}
-                {filtered.length === 0 && (
-                  <div className="px-2 py-6 text-center text-xs text-gray-400">{search ? '没有匹配的会议' : '还没有会议记录'}</div>
-                )}
-              </div>
-            </div>
+          <Mic size={13} strokeWidth={1.75} />
+          工作台
+          {isRecordingActive && !isHome && (
+            <span className="h-1.5 w-1.5 rounded-full bg-danger pulse-dot" aria-label="录音进行中" />
           )}
-        </div>
-
+        </button>
         <button
+          ref={historyBtnRef}
+          type="button"
+          onClick={() => navigate('/history')}
+          aria-current={isHistory ? 'page' : undefined}
+          className={`mr-nav-item mr-nav-item-sliding min-w-[92px] justify-center ${isHistory ? 'mr-nav-item-active' : ''}`}
+        >
+          <History size={13} strokeWidth={1.75} />
+          历史纪要
+          {meetings.length > 0 && (
+            <span className="mr-tabular text-[11px] opacity-75">{meetings.length}</span>
+          )}
+        </button>
+        <button
+          ref={membersBtnRef}
+          type="button"
           onClick={() => navigate('/members')}
-          title="成员管理(姓名、昵称、邮箱、声纹)"
-          className={`flex h-8 w-8 items-center justify-center rounded-md hover:bg-gray-100 ${location.pathname === '/members' ? 'bg-gray-100 text-gray-700' : 'text-gray-500 hover:text-gray-700'}`}
+          aria-current={isMembers ? 'page' : undefined}
+          className={`mr-nav-item mr-nav-item-sliding min-w-[92px] justify-center ${isMembers ? 'mr-nav-item-active' : ''}`}
         >
-          <Users size={17} />
+          <Users size={13} strokeWidth={1.75} />
+          成员声纹
         </button>
-        <button
-          onClick={openSettings}
-          title="设置"
-          className="flex h-8 w-8 items-center justify-center rounded-md text-gray-500 hover:bg-gray-100 hover:text-gray-700"
-        >
-          <Settings size={17} />
-        </button>
-      </span>
+      </nav>
 
-      {deleting && (
-        <Modal
-          title="删除会议"
-          onClose={() => setDeleting(null)}
-          footer={
-            <>
-              <button onClick={() => setDeleting(null)} className="rounded-md px-4 py-2 text-sm text-gray-600 hover:bg-gray-100">
-                取消
+      {/* 右侧：全局录音胶囊 + 按需 ASR 胶囊 + 圆形工具按钮 */}
+      <div className="flex items-center gap-2">
+        {isRecordingActive && (
+          <div
+            role="status"
+            aria-label="当前录音状态"
+            className="mr-chip-in flex h-[34px] items-center gap-1 rounded-full border border-danger-border bg-danger-soft pl-2.5 pr-1 text-xs font-medium text-danger shadow-control"
+          >
+            <button
+              type="button"
+              onClick={() => navigate('/')}
+              title={rec.meetingTitle ? `返回正在录制的会议：${rec.meetingTitle}` : '返回实时录音画面'}
+              className="flex items-center gap-1.5 pr-1 text-left transition-opacity hover:opacity-80"
+            >
+              {rec.state === 'starting' || rec.state === 'stopping' ? (
+                <Loader2 size={12} className="animate-spin" />
+              ) : (
+                <span
+                  aria-hidden="true"
+                  className={`h-2 w-2 rounded-full ${
+                    rec.state === 'paused' ? 'bg-warn' : 'bg-danger pulse-dot'
+                  }`}
+                />
+              )}
+              <span className="mr-tabular whitespace-nowrap">
+                {rec.state === 'starting'
+                  ? '启动录音…'
+                  : rec.state === 'stopping'
+                    ? '保存尾段…'
+                    : rec.state === 'paused'
+                      ? `已暂停 ${fmtTs(recElapsed)}`
+                      : `录制中 ${fmtTs(recElapsed)}`}
+              </span>
+            </button>
+            {rec.state !== 'stopping' && (
+              <button
+                type="button"
+                onClick={() => recorder.stop()}
+                title="立即停止录音并释放麦克风"
+                aria-label="立即停止录音"
+                className="flex h-6 w-6 items-center justify-center rounded-full bg-danger text-obsidian-ink transition-opacity hover:opacity-90"
+              >
+                <Square size={9} fill="currentColor" />
               </button>
-              <button onClick={doDelete} className="rounded-md bg-red-600 px-4 py-2 text-sm text-white hover:bg-red-700">
-                删除
-              </button>
-            </>
-          }
+            )}
+          </div>
+        )}
+
+        {asr?.managed && (
+          <button
+            type="button"
+            role="status"
+            onClick={toggleASR}
+            disabled={asrBusy || asr.starting}
+            title={
+              asrErr
+                ? `转录引擎提示：${asrErr}`
+                : asr.running
+                  ? `本地转录引擎运行中${asr.rssMB ? `（${formatMem(asr.rssMB)}）` : ''}，点击停止释放内存${asr.idleMinutes > 0 ? `；闲置 ${asr.idleMinutes} 分钟自动释放` : ''}`
+                  : '本地转录引擎待机（不占内存），点击提前启动，或开始录音时自动拉起'
+            }
+            className={`mr-tabular flex h-[34px] items-center gap-2 rounded-full border px-3 text-xs font-medium transition-[background-color,border-color,color,transform] duration-150 active:scale-[0.97] ${
+              asrErr
+                ? 'border-danger-border bg-danger-soft text-danger'
+                : asr.starting || asrBusy
+                  ? 'border-warn-border bg-warn-soft text-warn'
+                  : asr.running
+                    ? 'border-success-border bg-surface text-ink shadow-control'
+                    : 'border-rule bg-surface text-ink-2 hover:border-accent-border hover:text-accent'
+            }`}
+          >
+            {asr.starting || asrBusy ? (
+              <Loader2 size={12} className="animate-spin" />
+            ) : (
+              <span
+                aria-hidden="true"
+                className={`h-2 w-2 rounded-full ${
+                  asrErr ? 'bg-danger' : asr.running ? 'bg-success-dot' : 'bg-rule-strong'
+                }`}
+              />
+            )}
+            <span className="whitespace-nowrap">
+              {asr.starting || asrBusy
+                ? asr.running
+                  ? '停止中…'
+                  : '启动中…'
+                : asr.running
+                  ? '引擎就绪'
+                  : '引擎待机'}
+            </span>
+            {asr.running && asr.rssMB ? (
+              <span className="border-l border-rule pl-2 text-[11px] text-muted">{formatMem(asr.rssMB)}</span>
+            ) : null}
+            {!asr.starting && !asrBusy && <Power size={12} className="opacity-65" />}
+          </button>
+        )}
+
+        <button
+          type="button"
+          onClick={openImport}
+          title="导入音视频文件"
+          aria-label="导入音视频文件"
+          className="mr-icon-btn"
         >
-          <p className="text-sm text-gray-600">确认删除「{deleting.title}」?会议的录音和转录都会被删除,此操作不可恢复。</p>
-        </Modal>
+          <Upload size={15} strokeWidth={1.7} />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            if (isRecordingActive) {
+              refetchMeetings()
+              refreshASR(false)
+            } else {
+              window.location.reload()
+            }
+          }}
+          title={isRecordingActive ? '刷新会议列表（录音中不重载页面）' : '刷新页面'}
+          aria-label="刷新"
+          className="mr-icon-btn"
+        >
+          <RefreshCw size={15} strokeWidth={1.7} className="mr-refresh-nudge" />
+        </button>
+
+        <button
+          type="button"
+          onClick={openSettings}
+          title="系统设置"
+          aria-label="系统设置"
+          className="mr-icon-btn"
+        >
+          <Settings size={15} strokeWidth={1.7} className="mr-gear-nudge" />
+        </button>
+      </div>
+
+      {/* 非阻塞顶栏状态提示条：让引擎拒绝关闭或录音断开原因一目了然，绝不静默吞错 */}
+      {bannerError && (
+        <div
+          role="alert"
+          className="mr-popover-in absolute right-5 top-[58px] z-popover flex max-w-md items-center gap-2 rounded-lg border border-danger-border bg-surface px-3.5 py-2 text-xs text-danger shadow-float"
+        >
+          <AlertCircle size={14} className="shrink-0" />
+          <span className="leading-snug">{bannerError}</span>
+          <button
+            type="button"
+            onClick={() => {
+              setAsrErr('')
+              recorder.clearError()
+            }}
+            aria-label="关闭提示"
+            className="ml-1 shrink-0 rounded-full p-0.5 text-danger/70 hover:bg-danger-soft hover:text-danger"
+          >
+            <X size={12} />
+          </button>
+        </div>
       )}
-    </div>
+    </header>
   )
 }

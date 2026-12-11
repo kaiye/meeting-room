@@ -98,7 +98,7 @@ export type Settings = {
     chunkSeconds: number
     liveChunkSeconds: number
   }
-  summary: { baseUrl: string; model: string; apiKey: string }
+  summary: { baseUrl: string; model: string; apiKey: string; reasoningEffort?: string }
   context: { background: string; glossary: string }
   calendar: { icsUrl: string }
 }
@@ -133,6 +133,16 @@ export async function api<T = any>(path: string, opts?: RequestInit): Promise<T>
 // ---- WebSocket event bus (server-push: job-progress / live-transcript /
 // live-error / summary-update) ----
 
+export type ASRStatus = {
+  managed: boolean
+  running: boolean
+  starting: boolean
+  pid?: number
+  rssMB?: number
+  idleMinutes: number
+  lastError?: string
+}
+
 export type WSMessage = {
   type: string
   meetingId?: string
@@ -143,6 +153,7 @@ export type WSMessage = {
   message?: string
   error?: string
   title?: string
+  asr?: ASRStatus
   segments?: Array<{ id?: number; startMs: number; endMs: number; speaker?: string; text: string; windowIdx?: number }>
 }
 

@@ -1,35 +1,115 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
-import { HashRouter, Route, Routes } from 'react-router-dom'
+import { Component, createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
+import { HashRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { api, ensureWS, onWSMessage, type Meeting } from './api'
-import TopBar from './components/TopBar'
-import SettingsModal from './components/SettingsModal'
 import ImportDialog from './components/ImportDialog'
 import Modal from './components/Modal'
-import RecordingView from './pages/RecordingView'
+import SettingsModal from './components/SettingsModal'
+import TopBar from './components/TopBar'
+import HistoryPage from './pages/HistoryPage'
 import MeetingDetails from './pages/MeetingDetails'
 import MembersPage from './pages/MembersPage'
+import RecordingView from './pages/RecordingView'
 import { recorder } from './recorder'
 
-type AppCtx = {
+interface AppCtx {
   meetings: Meeting[]
   refetchMeetings: () => Promise<void>
   openSettings: () => void
   openImport: () => void
 }
 
-const Ctx = createContext<AppCtx>(null as any)
-export const useApp = () => useContext(Ctx)
+const Ctx = createContext<AppCtx | null>(null)
+
+export const useApp = (): AppCtx => {
+  const value = useContext(Ctx)
+  if (!value) throw new Error('useApp 必须在 App 上下文内使用')
+  return value
+}
+
+interface ErrorBoundaryState {
+  error: Error | null
+}
+
+// 全局异常兜底：避免单页渲染错误导致整页白屏与麦克风失控。
+class AppErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryState> {
+  state: ErrorBoundaryState = { error: null }
+
+  static getDerivedStateFromError(error: Error): ErrorBoundaryState {
+    return { error }
+  }
+
+  componentDidCatch(error: Error) {
+    console.error('Meeting Room 渲染异常:', error)
+  }
+
+  render() {
+    if (!this.state.error) return this.props.children
+    const active = recorder.state !== 'idle'
+    return (
+      <div className="flex flex-1 items-center justify-center p-6">
+        <div className="mr-porcelain max-w-md space-y-4 p-6">
+          <h2 className="font-display text-base font-semibold text-ink">页面渲染出现异常</h2>
+          <p className="rounded-md bg-danger-soft px-3.5 py-2.5 text-xs leading-relaxed text-danger">
+            {this.state.error.message || '未知错误'}
+          </p>
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            {active && (
+              <button
+                type="button"
+                onClick={() => {
+                  recorder.forceAbort()
+                  this.setState({ error: null })
+                }}
+                className="mr-btn-danger"
+              >
+                强制停止录音并释放麦克风
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                window.location.hash = '#/'
+                this.setState({ error: null })
+              }}
+              className="mr-btn-primary"
+            >
+              返回工作台
+            </button>
+          </div>
+        </div>
+      </div>
+    )
+  }
+}
+
+// 统一承接全局录音结束回调：无论用户在哪个页面点击停止，都可靠刷新列表并定位到目标会议详情。
+function RecorderRouteSync({ refetchMeetings }: { refetchMeetings: () => Promise<void> }) {
+  const navigate = useNavigate()
+  const location = useLocation()
+  const pathRef = useRef(location.pathname)
+  pathRef.current = location.pathname
+
+  useEffect(() => {
+    recorder.onStopped = (id) => {
+      refetchMeetings()
+      const target = `/meeting/${id}`
+      if (pathRef.current !== target) {
+        navigate(`${target}?source=recording`)
+      }
+    }
+  }, [navigate, refetchMeetings])
+
+  return null
+}
 
 export default function App() {
   const [meetings, setMeetings] = useState<Meeting[]>([])
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [importOpen, setImportOpen] = useState(false)
-  // Forgot-to-stop detection: prompt when the room has gone quiet or the
-  // transcript degenerates into sparse filler fragments.
   const [endPrompt, setEndPrompt] = useState(false)
   const [endCountdown, setEndCountdown] = useState(60)
-  const recentSegsRef = useRef<Array<{ t: number; len: number }>>([])
   const snoozeTsRef = useRef(0)
+  const recentSegsRef = useRef<Array<{ t: number; len: number }>>([])
 
   const refetchMeetings = useCallback(async () => {
     try {
@@ -43,11 +123,7 @@ export default function App() {
     ensureWS()
     refetchMeetings()
     return onWSMessage((msg) => {
-      // Any job state transition can change list badges/titles.
       if (msg.type === 'job-progress' && msg.status !== 'running') refetchMeetings()
-      // The first summary is started server-side, where the transcript
-      // actually completes — one open page, ten or none, it runs once.
-      // Track live segment sizes of the in-flight recording.
       if (msg.type === 'live-transcript' && msg.meetingId === recorder.meetingId && msg.segments) {
         const now = Date.now()
         recentSegsRef.current.push(...msg.segments.map((s) => ({ t: now, len: s.text.length })))
@@ -56,9 +132,6 @@ export default function App() {
     })
   }, [refetchMeetings])
 
-  // Detector: every 10s while recording, look for (a) 5 minutes with no
-  // audible input at all, or (b) the last >=8 segments all being <=6-char
-  // fillers trickling in over >=4 minutes. Global — fires on any page.
   useEffect(() => {
     const t = setInterval(() => {
       if (recorder.state !== 'recording') {
@@ -78,7 +151,6 @@ export default function App() {
     return () => clearInterval(t)
   }, [endPrompt])
 
-  // Countdown: unattended for 60s -> stop the recording automatically.
   useEffect(() => {
     if (!endPrompt) return
     const t = setInterval(() => {
@@ -104,21 +176,25 @@ export default function App() {
       }}
     >
       <HashRouter>
-        <div className="flex h-screen flex-col overflow-hidden bg-gray-50 font-sans text-gray-900">
+        <RecorderRouteSync refetchMeetings={refetchMeetings} />
+        <div className="mr-stage flex h-screen flex-col overflow-hidden font-sans text-ink">
           <TopBar />
-          <main className="relative flex min-w-0 min-h-0 flex-1 flex-col overflow-hidden">
-            <Routes>
-              <Route path="/" element={<RecordingView />} />
-              <Route path="/meeting/:id" element={<MeetingDetails />} />
-              <Route path="/members" element={<MembersPage />} />
-            </Routes>
+          <main className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+            <AppErrorBoundary>
+              <Routes>
+                <Route path="/" element={<RecordingView />} />
+                <Route path="/history" element={<HistoryPage />} />
+                <Route path="/meeting/:id" element={<MeetingDetails />} />
+                <Route path="/members" element={<MembersPage />} />
+              </Routes>
+            </AppErrorBoundary>
           </main>
         </div>
         {settingsOpen && <SettingsModal onClose={() => setSettingsOpen(false)} />}
         {importOpen && <ImportDialog onClose={() => setImportOpen(false)} />}
         {endPrompt && (
           <Modal
-            title="会议似乎已经结束了?"
+            title="会议似乎已经结束了"
             onClose={() => {
               snoozeTsRef.current = Date.now()
               setEndPrompt(false)
@@ -126,32 +202,34 @@ export default function App() {
             footer={
               <>
                 <button
+                  type="button"
                   onClick={() => {
                     snoozeTsRef.current = Date.now()
                     setEndPrompt(false)
                   }}
-                  className="rounded-md border border-gray-200 px-4 py-2 text-sm text-gray-600 hover:bg-gray-50"
+                  className="mr-btn-secondary"
                 >
                   继续录音
                 </button>
                 <button
+                  type="button"
                   onClick={() => {
                     setEndPrompt(false)
                     recorder.stop()
                   }}
-                  className="rounded-md bg-red-600 px-4 py-2 text-sm text-white hover:bg-red-700"
+                  className="mr-btn-danger"
                 >
                   结束录音
                 </button>
               </>
             }
           >
-            <p className="text-sm leading-relaxed text-gray-600">
-              最近几分钟没有检测到有效的发言(长时间安静,或只有零星的短音)。如果会议已经结束,请结束录音;
-              <span className="font-medium text-red-600">{endCountdown} 秒</span>
+            <p className="text-sm leading-relaxed text-ink-2">
+              最近几分钟没有检测到有效发言。如果会议已经结束，请手动停止；
+              <span className="mr-tabular font-semibold text-danger"> {endCountdown} 秒</span>
               内未操作将自动结束并保存。
             </p>
-            <p className="mt-2 text-xs text-gray-400">点「继续录音」后 10 分钟内不会再提醒。</p>
+            <p className="mt-2 text-xs text-muted">点击继续录音后 10 分钟内不会再提醒。</p>
           </Modal>
         )}
       </HashRouter>

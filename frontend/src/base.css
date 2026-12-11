@@ -1,0 +1,859 @@
+html,
+body,
+#root {
+  height: 100%;
+  overflow-x: clip;
+  overflow-y: hidden;
+  background: var(--color-paper);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  font-synthesis: none;
+  -webkit-font-smoothing: antialiased;
+  -webkit-app-region: no-drag;
+}
+
+button,
+a,
+input,
+select,
+textarea {
+  -webkit-app-region: no-drag;
+  font-family: inherit;
+}
+
+::selection {
+  background: var(--color-accent-soft-hover);
+  color: var(--color-ink);
+}
+
+input,
+textarea {
+  caret-color: var(--color-accent);
+}
+
+/* Instant keyboard focus ring (Hallmark Floor 6) */
+:where(button, a, input, select, textarea, [tabindex]):focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
+
+:where(input, select, textarea):focus-visible {
+  outline-offset: -2px;
+}
+
+/* Tabular figures & Ciel light-weight display numerals */
+.mr-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.mr-display-num {
+  font-family: var(--font-display);
+  font-weight: 300;
+  letter-spacing: -0.038em;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Cloud Porcelain floating stage & ceramic cards */
+.mr-stage {
+  background: var(--gradient-stage);
+}
+
+.mr-porcelain {
+  background: var(--color-surface);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-card);
+}
+
+.mr-porcelain-pane {
+  background: var(--color-surface);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-card);
+}
+
+/* Ciel circular instrument icon button (quiet outline, zero heavy fill) */
+.mr-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--color-rule);
+  background: var(--color-surface);
+  color: var(--color-ink-2);
+  transition: background-color var(--dur-micro) var(--ease-out), border-color var(--dur-micro) var(--ease-out), color var(--dur-micro) var(--ease-out), transform var(--dur-micro) var(--ease-out);
+}
+
+@media (hover: hover) {
+  .mr-icon-btn:hover:not(:disabled) {
+    background: var(--color-accent-soft);
+    border-color: var(--color-accent-border);
+    color: var(--color-accent);
+  }
+}
+
+.mr-icon-btn svg {
+  transition: transform var(--dur-micro) var(--ease-spring);
+}
+
+@media (hover: hover) {
+  .mr-icon-btn:hover:not(:disabled) svg {
+    transform: scale(1.07);
+  }
+}
+
+.mr-icon-btn:active:not(:disabled) {
+  transform: scale(0.94);
+}
+
+.mr-icon-btn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.mr-icon-btn-active {
+  border-color: var(--color-accent-border);
+  color: var(--color-accent);
+}
+
+/* Subtle toolbar icon button inside panes */
+.mr-pane-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 30px;
+  height: 30px;
+  padding: 0 var(--space-xs);
+  border-radius: var(--radius-pill);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--color-muted);
+  transition: background-color var(--dur-micro) var(--ease-out), color var(--dur-micro) var(--ease-out), transform var(--dur-micro) var(--ease-silk), opacity var(--dur-micro) var(--ease-out);
+}
+
+@media (hover: hover) {
+  .mr-pane-btn:hover:not(:disabled) {
+    background: var(--color-paper);
+    color: var(--color-ink);
+  }
+}
+
+.mr-pane-btn:active:not(:disabled) {
+  transform: scale(0.93);
+}
+
+.mr-pane-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* Floating capsule navigation dock (echoes Ciel bottom Boarding/Route/Cabin bar) */
+.mr-nav-dock {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2xs);
+  padding: var(--space-2xs);
+  border-radius: var(--radius-pill);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-control);
+}
+
+.mr-nav-item {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  height: 30px;
+  padding: 0 var(--space-sm);
+  border-radius: var(--radius-pill);
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--color-muted);
+  white-space: nowrap;
+  transition: background-color var(--dur-micro) var(--ease-out), color var(--dur-micro) var(--ease-out);
+}
+
+@media (hover: hover) {
+  .mr-nav-item:hover {
+    color: var(--color-ink);
+  }
+}
+
+.mr-nav-item-active {
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+}
+
+/* Primary action button (obsidian or sky-azure) */
+.mr-btn-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-xs);
+  height: 36px;
+  padding: 0 var(--space-md);
+  border-radius: var(--radius-pill);
+  border: 1px solid transparent;
+  background: var(--color-obsidian);
+  color: var(--color-obsidian-ink);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  box-shadow: var(--shadow-obsidian);
+  transition: background-color var(--dur-micro) var(--ease-out), transform var(--dur-micro) var(--ease-out);
+}
+
+@media (hover: hover) {
+  .mr-btn-primary:hover:not(:disabled) {
+    background: var(--color-obsidian-hover);
+  }
+}
+
+@media (hover: hover) {
+  .mr-btn-primary:hover:not(:disabled) {
+    transform: translateY(-0.5px);
+  }
+}
+
+.mr-btn-primary:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.mr-btn-primary:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+/* Soft Ciel sky-azure pill */
+.mr-btn-sky {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-xs);
+  height: 32px;
+  padding: 0 var(--space-sm);
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--color-accent-border);
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: background-color var(--dur-micro) var(--ease-out), transform var(--dur-micro) var(--ease-out);
+}
+
+@media (hover: hover) {
+  .mr-btn-sky:hover:not(:disabled) {
+    background: var(--color-accent-soft-hover);
+  }
+}
+
+.mr-btn-sky:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.mr-btn-sky:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+/* Outlined porcelain secondary button */
+.mr-btn-secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-xs);
+  height: 36px;
+  padding: 0 var(--space-md);
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--color-rule);
+  background: var(--color-surface);
+  color: var(--color-ink-2);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: background-color var(--dur-micro) var(--ease-out), border-color var(--dur-micro) var(--ease-out), color var(--dur-micro) var(--ease-out), transform var(--dur-micro) var(--ease-silk);
+}
+
+@media (hover: hover) {
+  .mr-btn-secondary:hover:not(:disabled) {
+    background: var(--color-paper);
+    border-color: var(--color-rule-strong);
+    color: var(--color-ink);
+    transform: translateY(-0.5px);
+  }
+}
+
+.mr-btn-secondary:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.mr-btn-secondary:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.mr-btn-danger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-xs);
+  height: 36px;
+  padding: 0 var(--space-md);
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--color-danger-border);
+  background: var(--color-danger-soft);
+  color: var(--color-danger);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: background-color var(--dur-micro) var(--ease-out), border-color var(--dur-micro) var(--ease-out), transform var(--dur-micro) var(--ease-silk);
+}
+
+@media (hover: hover) {
+  .mr-btn-danger:hover:not(:disabled) {
+    border-color: var(--color-danger);
+    transform: translateY(-0.5px);
+  }
+}
+
+.mr-btn-danger:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.mr-btn-danger:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+/* Clean porcelain form fields */
+.mr-field {
+  width: 100%;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-rule);
+  background: var(--color-surface-raised);
+  color: var(--color-ink);
+  padding: var(--space-xs) var(--space-sm);
+  font-size: 13.5px;
+  line-height: 1.45;
+  outline: 2px solid transparent;
+  outline-offset: -2px;
+  transition: background-color var(--dur-micro) var(--ease-out), border-color var(--dur-micro) var(--ease-out);
+}
+
+.mr-field::placeholder {
+  color: var(--color-muted);
+}
+
+@media (hover: hover) {
+  .mr-field:hover:not(:disabled) {
+    border-color: var(--color-rule-strong);
+    background: var(--color-surface);
+  }
+}
+
+.mr-field:focus-visible {
+  outline-color: var(--color-focus);
+  border-color: var(--color-accent);
+  background: var(--color-surface);
+}
+
+.mr-field:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+  background: var(--color-paper);
+}
+
+/* Signature Ciel Silk Pass Card (watercolor sky-azure boarding pass aesthetic) */
+.mr-ciel-pass {
+  position: relative;
+  background: var(--gradient-ciel-pass);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-sky);
+  border: 1px solid var(--color-pass-border);
+  color: var(--color-pass-ink);
+  transition: transform var(--dur-short) var(--ease-silk), box-shadow var(--dur-short) var(--ease-silk);
+}
+
+@media (hover: hover) {
+  .mr-ciel-pass:hover {
+    transform: translateY(-1px);
+  }
+}
+
+.mr-pass-divider {
+  border-top: 1px solid var(--color-pass-hairline);
+}
+
+/* Frosted white segmented capsule rail inside Ciel Pass */
+.mr-pass-rail {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2xs);
+  padding: var(--space-2xs);
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--color-glass-border);
+  background: var(--color-pass-glass);
+}
+
+.mr-pass-seg {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-xs);
+  height: 34px;
+  padding: 0 var(--space-sm);
+  border-radius: var(--radius-pill);
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--color-pass-muted);
+  white-space: nowrap;
+  transition: color var(--dur-micro) var(--ease-out), transform var(--dur-micro) var(--ease-silk);
+}
+
+.mr-pass-seg:active {
+  transform: scale(0.97);
+}
+
+.mr-pass-seg-active {
+  color: var(--color-pass-ink);
+}
+
+.mr-pass-seg-indicator {
+  position: absolute;
+  top: var(--space-2xs);
+  bottom: var(--space-2xs);
+  left: 0;
+  border-radius: var(--radius-pill);
+  background: var(--color-pass-chip);
+  box-shadow: var(--shadow-chip);
+  pointer-events: none;
+  transition: transform 240ms var(--ease-silk), opacity var(--dur-micro) var(--ease-out);
+}
+
+.mr-pass-cta {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-xs);
+  height: 42px;
+  padding: 0 var(--space-lg);
+  border-radius: var(--radius-pill);
+  border: 1px solid transparent;
+  background: var(--color-obsidian);
+  color: var(--color-obsidian-ink);
+  font-size: 13.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  box-shadow: var(--shadow-obsidian);
+  transition: background-color var(--dur-micro) var(--ease-out), transform var(--dur-micro) var(--ease-out);
+}
+
+@media (hover: hover) {
+  .mr-pass-cta:hover:not(:disabled) {
+    background: var(--color-obsidian-hover);
+  }
+}
+
+@media (hover: hover) {
+  .mr-pass-cta:hover:not(:disabled) {
+    transform: translateY(-1px);
+  }
+}
+
+.mr-pass-cta:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.mr-pass-cta:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+/* Scrollbar */
+.custom-scrollbar {
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-rule-strong) transparent;
+}
+.custom-scrollbar::-webkit-scrollbar { width: 5px; height: 5px; }
+.custom-scrollbar::-webkit-scrollbar-track { background: transparent; }
+.custom-scrollbar::-webkit-scrollbar-thumb { background: var(--color-rule-strong); border-radius: var(--radius-pill); }
+.custom-scrollbar::-webkit-scrollbar-thumb:hover { background: var(--color-muted); }
+
+/* Live recording pulse */
+@keyframes pulse-dot {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.36; }
+}
+.pulse-dot {
+  animation: pulse-dot 1.5s var(--ease-out) infinite;
+}
+
+/* Ciel Micro-interactions (GPU transform/opacity only) */
+@keyframes mr-backdrop-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes mr-modal-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.972);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes mr-popover-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes mr-card-swap {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes mr-chip-in {
+  from {
+    opacity: 0;
+    transform: scale(0.9);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes mr-bar-grow {
+  from {
+    opacity: 0;
+    transform: scaleY(0.35);
+  }
+  to {
+    opacity: 1;
+    transform: scaleY(1);
+  }
+}
+
+@keyframes mr-arc-draw {
+  from {
+    stroke-dashoffset: 320;
+    opacity: 0.4;
+  }
+  to {
+    stroke-dashoffset: 0;
+    opacity: 1;
+  }
+}
+
+@keyframes mr-float-up {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.mr-backdrop-in {
+  animation: mr-backdrop-in 170ms var(--ease-out) both;
+}
+
+.mr-modal-in {
+  animation: mr-modal-in var(--dur-modal) var(--ease-silk) both;
+}
+
+.mr-popover-in {
+  animation: mr-popover-in 160ms var(--ease-silk) both;
+  transform-origin: top center;
+}
+
+.mr-page-in {
+  animation: mr-card-swap 200ms var(--ease-silk) both;
+}
+
+.mr-card-swap {
+  animation: mr-card-swap 220ms var(--ease-silk) both;
+}
+
+.mr-chip-in {
+  animation: mr-chip-in 170ms var(--ease-spring) both;
+}
+
+.mr-seg-in {
+  animation: mr-card-swap 200ms var(--ease-silk) both;
+}
+
+.mr-bar-grow {
+  animation: mr-bar-grow 200ms var(--ease-spring) both;
+  transform-origin: center;
+}
+
+.mr-arc-stroke {
+  stroke-dasharray: 320;
+  animation: mr-arc-draw var(--dur-arc) var(--ease-silk) both;
+}
+
+.mr-float-up {
+  animation: mr-float-up 240ms var(--ease-silk) both;
+}
+
+/* Sliding pill indicator inside TopBar navigation dock */
+.mr-nav-dock {
+  position: relative;
+}
+
+.mr-nav-indicator {
+  position: absolute;
+  top: var(--space-2xs);
+  bottom: var(--space-2xs);
+  left: 0;
+  border-radius: var(--radius-pill);
+  background: var(--color-accent-soft);
+  pointer-events: none;
+  transition: transform 240ms var(--ease-silk), opacity var(--dur-micro) var(--ease-out);
+}
+
+.mr-nav-item {
+  position: relative;
+  z-index: 1;
+}
+
+.mr-nav-item-sliding.mr-nav-item-active {
+  background: transparent;
+}
+
+/* Directional arrow & instrument icon micro-nudge */
+.mr-arrow-nudge,
+.mr-arrow-left-nudge,
+.mr-gear-nudge {
+  transition: transform 220ms var(--ease-silk);
+}
+
+@media (hover: hover) {
+  .group:hover .mr-arrow-nudge,
+  button:hover:not(:disabled) > .mr-arrow-nudge {
+    transform: translate(2px, -2px);
+  }
+  .group:hover .mr-arrow-left-nudge,
+  button:hover:not(:disabled) > .mr-arrow-left-nudge {
+    transform: translateX(-2px);
+  }
+  button:hover:not(:disabled) > .mr-gear-nudge {
+    transform: rotate(45deg);
+  }
+}
+
+
+@keyframes mr-backdrop-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
+@keyframes mr-modal-out {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(6px) scale(0.975);
+  }
+}
+
+@keyframes mr-tab-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.mr-backdrop-out {
+  animation: mr-backdrop-out 150ms var(--ease-out) both;
+}
+
+.mr-modal-out {
+  animation: mr-modal-out 150ms var(--ease-out) both;
+}
+
+.mr-tab-in {
+  animation: mr-tab-in 190ms var(--ease-silk) both;
+}
+
+.mr-stagger-1 {
+  animation-delay: 40ms;
+}
+
+.mr-stagger-2 {
+  animation-delay: 80ms;
+}
+
+/* Reusable sliding segmented control (used by History filter, Settings tabs, Preview toggle) */
+.mr-seg-dock {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  border-radius: var(--radius-pill);
+  background: var(--color-paper);
+  padding: var(--space-2xs);
+}
+
+.mr-seg-indicator {
+  position: absolute;
+  top: var(--space-2xs);
+  bottom: var(--space-2xs);
+  left: 0;
+  border-radius: var(--radius-pill);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-control);
+  pointer-events: none;
+  transition: transform 230ms var(--ease-silk), opacity var(--dur-micro) var(--ease-out);
+}
+
+.mr-seg-btn {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2xs);
+  border-radius: var(--radius-pill);
+  font-weight: 500;
+  white-space: nowrap;
+  transition: color var(--dur-micro) var(--ease-out), transform var(--dur-micro) var(--ease-silk);
+}
+
+.mr-seg-btn:active {
+  transform: scale(0.97);
+}
+
+/* Tactile list row & schedule item hover/press transitions */
+.mr-row-card {
+  transition: background-color 180ms var(--ease-out), border-color 180ms var(--ease-out), transform 180ms var(--ease-silk);
+}
+
+@media (hover: hover) {
+  .mr-row-card:hover {
+    transform: translateY(-1px);
+  }
+}
+
+.mr-row-card:active {
+  transform: scale(0.994);
+}
+
+.mr-schedule-item {
+  transition: background-color 180ms var(--ease-out), transform 180ms var(--ease-silk);
+}
+
+@media (hover: hover) {
+  .mr-schedule-item:hover {
+    transform: translateX(2px);
+  }
+}
+
+.mr-schedule-item:active {
+  transform: scale(0.988);
+}
+
+.mr-refresh-nudge {
+  transition: transform 260ms var(--ease-silk);
+}
+
+@media (hover: hover) {
+  button:hover:not(:disabled) > .mr-refresh-nudge {
+    transform: rotate(35deg);
+  }
+}
+
+
+/* Single-modal directional stack slide (iOS/macOS push & pop transition) */
+.mr-stack-pane {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  will-change: transform, opacity;
+  transition: transform 280ms var(--ease-silk), opacity 220ms var(--ease-out);
+}
+
+.mr-stack-pane-active {
+  transform: translate3d(0, 0, 0);
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.mr-stack-pane[aria-hidden="true"].mr-stack-pane-behind {
+  transform: translate3d(-16%, 0, 0) scale(0.985);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.mr-stack-pane[aria-hidden="true"].mr-stack-pane-ahead {
+  transform: translate3d(20%, 0, 0);
+  opacity: 0;
+  pointer-events: none;
+}
+
+@keyframes mr-slide-left-in {
+  from {
+    opacity: 0;
+    transform: translate3d(12px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes mr-slide-right-in {
+  from {
+    opacity: 0;
+    transform: translate3d(-12px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.mr-slide-left-in {
+  animation: mr-slide-left-in 210ms var(--ease-silk) both;
+}
+
+.mr-slide-right-in {
+  animation: mr-slide-right-in 210ms var(--ease-silk) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
