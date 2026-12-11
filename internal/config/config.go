@@ -41,6 +41,11 @@ type Config struct {
 	// definitive speaker-consistent transcript is produced by a full-file
 	// pass after recording stops.
 	LiveChunkSeconds int
+
+	// ASRDir 是随仓库自带的本地 asr-service 目录，用于按需启停。
+	ASRDir string
+	// ASRIdleMinutes 是本地 ASR 无任务闲置后自动停止释放内存的分钟数（0=不自动停止）。
+	ASRIdleMinutes int
 }
 
 func FromEnv() Config {
@@ -56,6 +61,8 @@ func FromEnv() Config {
 		TranscribeAPIKey:  os.Getenv("TRANSCRIBE_API_KEY"),
 		ChunkSeconds:      getenvInt("TRANSCRIBE_CHUNK_SECONDS", 600),
 		LiveChunkSeconds:  getenvInt("LIVE_CHUNK_SECONDS", 300),
+		ASRDir:            getenv("MEETING_ROOM_ASR_DIR", "./asr-service"),
+		ASRIdleMinutes:    getenvIntAllowZero("MEETING_ROOM_ASR_IDLE_MINUTES", 15),
 	}
 }
 
@@ -69,6 +76,15 @@ func getenv(key, def string) string {
 func getenvInt(key string, def int) int {
 	if v := os.Getenv(key); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			return n
+		}
+	}
+	return def
+}
+
+func getenvIntAllowZero(key string, def int) int {
+	if v := os.Getenv(key); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
 			return n
 		}
 	}

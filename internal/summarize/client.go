@@ -14,10 +14,11 @@ import (
 )
 
 type Client struct {
-	BaseURL string
-	Model   string
-	APIKey  string
-	http    *http.Client
+	BaseURL         string
+	Model           string
+	APIKey          string
+	ReasoningEffort string
+	http            *http.Client
 }
 
 func New(baseURL, model, apiKey string) *Client {
@@ -34,14 +35,18 @@ func (c *Client) Chat(ctx context.Context, system, user string) (string, error) 
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Minute)
 	defer cancel()
 
-	body, err := json.Marshal(map[string]any{
+	reqBody := map[string]any{
 		"model": c.Model,
 		"messages": []map[string]string{
 			{"role": "system", "content": system},
 			{"role": "user", "content": user},
 		},
 		"stream": false,
-	})
+	}
+	if effort := strings.TrimSpace(c.ReasoningEffort); effort != "" {
+		reqBody["reasoning_effort"] = effort
+	}
+	body, err := json.Marshal(reqBody)
 	if err != nil {
 		return "", err
 	}

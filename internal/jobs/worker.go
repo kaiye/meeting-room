@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kaiye/meeting-room/internal/asr"
 	"github.com/kaiye/meeting-room/internal/audio"
 	"github.com/kaiye/meeting-room/internal/config"
 	"github.com/kaiye/meeting-room/internal/store"
@@ -28,10 +29,11 @@ type Worker struct {
 	cfg config.Config
 	st  *store.Store
 	hub *ws.Hub
+	asr *asr.Manager
 }
 
-func NewWorker(cfg config.Config, st *store.Store, hub *ws.Hub) *Worker {
-	return &Worker{cfg: cfg, st: st, hub: hub}
+func NewWorker(cfg config.Config, st *store.Store, hub *ws.Hub, asrMgr *asr.Manager) *Worker {
+	return &Worker{cfg: cfg, st: st, hub: hub, asr: asrMgr}
 }
 
 // Run polls for queued jobs until ctx is cancelled. One job at a time:
@@ -281,6 +283,12 @@ func (w *Worker) transcribeMeeting(ctx context.Context, job *store.Job) (err err
 		return err
 	}
 
+	if w.asr != nil && w.asr.Managed() && w.asr.IsLocalURL(client.BaseURL) {
+		w.progress(ctx, job, 8, "正在检查/启动本地转录引擎")
+		if err := w.asr.EnsureRunning(ctx, client.BaseURL); err != nil {
+			return err
+		}
+	}
 	if err := client.Healthy(ctx); err != nil {
 		return err
 	}
@@ -503,6 +511,7 @@ func (w *Worker) summarizeMeeting(ctx context.Context, job *store.Job) error {
 
 	llmStart := time.Now()
 	client := summarize.New(ss.BaseURL, ss.Model, ss.APIKey)
+	client.ReasoningEffort = ss.ReasoningEffort
 	content, genErr := client.Chat(jctx, prompt, b.String())
 	if jctx.Err() != nil && ctx.Err() == nil {
 		genErr = ErrCancelled
@@ -515,7 +524,7 @@ func (w *Worker) summarizeMeeting(ctx context.Context, job *store.Job) error {
 	}
 	info := map[string]any{
 		"kind": "summarize", "template": tpl.ID, "templateName": tpl.Name,
-		"baseUrl": ss.BaseURL, "model": ss.Model,
+		"baseUrl": ss.BaseURL, "model": ss.Model, "reasoningEffort": ss.ReasoningEffort,
 		"promptChars": len([]rune(prompt)), "inputChars": len([]rune(b.String())),
 		"elapsedMs": time.Since(llmStart).Milliseconds(), "status": status,
 		"prompt": prompt, "input": b.String(),

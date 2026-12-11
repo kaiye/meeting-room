@@ -17,6 +17,7 @@ import (
 
 	"github.com/gorilla/mux"
 
+	"github.com/kaiye/meeting-room/internal/asr"
 	"github.com/kaiye/meeting-room/internal/audio"
 	"github.com/kaiye/meeting-room/internal/config"
 	"github.com/kaiye/meeting-room/internal/store"
@@ -34,18 +35,30 @@ type Server struct {
 	cfg config.Config
 	st  *store.Store
 	hub *ws.Hub
+	asr *asr.Manager
 
 	// Meetings this process is recording or finalizing. The "recording" status
 	// in the DB cannot distinguish "a live socket is feeding it" from "the
 	// process that owned it died", and nothing stops a second instance from
 	// opening the same data dir — so the manual stop below consults this
 	// map, which only ever answers for the process that owns the socket.
-	liveMu     sync.Mutex
-	liveActive map[string]bool
+	liveMu        sync.Mutex
+	liveActive    map[string]bool
+	liveStreaming map[string]bool
 }
 
-func NewRouter(cfg config.Config, st *store.Store, hub *ws.Hub) *mux.Router {
-	s := &Server{cfg: cfg, st: st, hub: hub, liveActive: map[string]bool{}}
+func NewServer(cfg config.Config, st *store.Store, hub *ws.Hub, asrMgr *asr.Manager) *Server {
+	return &Server{
+		cfg:           cfg,
+		st:            st,
+		hub:           hub,
+		asr:           asrMgr,
+		liveActive:    map[string]bool{},
+		liveStreaming: map[string]bool{},
+	}
+}
+
+func (s *Server) Router() *mux.Router {
 	r := mux.NewRouter()
 	r.HandleFunc("/healthz", s.health).Methods(http.MethodGet)
 
@@ -97,21 +110,40 @@ func NewRouter(cfg config.Config, st *store.Store, hub *ws.Hub) *mux.Router {
 	v1.HandleFunc("/settings/summary", s.putSummarySettings).Methods(http.MethodPut)
 	v1.HandleFunc("/settings/context", s.putContextSettings).Methods(http.MethodPut)
 	v1.HandleFunc("/settings/calendar", s.putCalendarSettings).Methods(http.MethodPut)
+	v1.HandleFunc("/asr/status", s.getASRStatus).Methods(http.MethodGet)
+	v1.HandleFunc("/asr/start", s.startASR).Methods(http.MethodPost)
+	v1.HandleFunc("/asr/stop", s.stopASR).Methods(http.MethodPost)
 	v1.HandleFunc("/calendar/today", s.calendarToday).Methods(http.MethodGet)
-	v1.HandleFunc("/ws", hub.HandleWS).Methods(http.MethodGet)
+	v1.HandleFunc("/ws", s.hub.HandleWS).Methods(http.MethodGet)
 	v1.HandleFunc("/live", s.handleLive).Methods(http.MethodGet)
 
 	// Frontend: serve the built SPA when present (client-side routes fall
 	// back to index.html); otherwise the embedded dev-preview page.
-	if fi, err := os.Stat(filepath.Join(cfg.WebDir, "index.html")); err == nil && !fi.IsDir() {
-		webDir := cfg.WebDir
+	if fi, err := os.Stat(filepath.Join(s.cfg.WebDir, "index.html")); err == nil && !fi.IsDir() {
+		webDir := s.cfg.WebDir
+		indexPath := filepath.Join(webDir, "index.html")
+		serveIndex := func(w http.ResponseWriter, req *http.Request) {
+			// 禁止缓存入口 HTML，确保前端重新构建部署后浏览器立即拿到新资源哈希
+			w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
+			w.Header().Set("Pragma", "no-cache")
+			w.Header().Set("Expires", "0")
+			http.ServeFile(w, req, indexPath)
+		}
 		r.PathPrefix("/").HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-			path := filepath.Join(webDir, filepath.Clean("/"+req.URL.Path))
+			cleanPath := filepath.Clean("/" + req.URL.Path)
+			if cleanPath == "/" || cleanPath == "/index.html" {
+				serveIndex(w, req)
+				return
+			}
+			path := filepath.Join(webDir, cleanPath)
 			if fi, err := os.Stat(path); err == nil && !fi.IsDir() {
+				if strings.HasPrefix(cleanPath, "/assets/") {
+					w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+				}
 				http.ServeFile(w, req, path)
 				return
 			}
-			http.ServeFile(w, req, filepath.Join(webDir, "index.html"))
+			serveIndex(w, req)
 		}).Methods(http.MethodGet)
 		log.Printf("serving frontend from %s", webDir)
 	} else {

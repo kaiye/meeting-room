@@ -121,6 +121,7 @@ func AutoTitle(ctx context.Context, st *store.Store, meetingID string, force boo
 	defer cancel()
 	llmStart := time.Now()
 	client := summarize.New(ss.BaseURL, ss.Model, ss.APIKey)
+	client.ReasoningEffort = ss.ReasoningEffort
 	raw, err := client.Chat(ctx, sysPrompt, input)
 	if err != nil {
 		record(source, sysPrompt, input, "failed", err.Error(), "", false, time.Since(llmStart))

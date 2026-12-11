@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/kaiye/meeting-room/internal/api"
+	"github.com/kaiye/meeting-room/internal/asr"
 	"github.com/kaiye/meeting-room/internal/config"
 	"github.com/kaiye/meeting-room/internal/jobs"
 	"github.com/kaiye/meeting-room/internal/store"
@@ -40,12 +41,26 @@ func main() {
 	}
 
 	hub := ws.NewHub()
-	worker := jobs.NewWorker(cfg, st, hub)
+	asrMgr := asr.NewManager(cfg.ASRDir, 8100, time.Duration(cfg.ASRIdleMinutes)*time.Minute)
+	asrMgr.SetOnChange(func(status asr.Status) {
+		hub.Broadcast(map[string]any{"type": "asr-status", "asr": status})
+	})
+
+	worker := jobs.NewWorker(cfg, st, hub, asrMgr)
 	go worker.Run(ctx)
+
+	apiSrv := api.NewServer(cfg, st, hub, asrMgr)
+	go asrMgr.RunIdleReaper(ctx, func(checkCtx context.Context) bool {
+		if apiSrv.HasActiveLive() {
+			return true
+		}
+		busy, err := st.HasActiveTranscribeJobs(checkCtx)
+		return err == nil && busy
+	})
 
 	srv := &http.Server{
 		Addr:    cfg.Addr,
-		Handler: api.NewRouter(cfg, st, hub),
+		Handler: apiSrv.Router(),
 		// Uploads and long polls are fine; WriteTimeout stays generous.
 		ReadHeaderTimeout: 10 * time.Second,
 	}

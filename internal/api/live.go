@@ -61,7 +61,11 @@ type liveStartMsg struct {
 	CalendarUID string `json:"calendarUid"`
 }
 
-const liveMaxExtraSeconds = 15 // longest we wait for a pause past the target window
+const (
+	liveMaxExtraSeconds = 15 // longest we wait for a pause past the target window
+	liveReadTimeout     = 45 * time.Second
+	livePingInterval    = 15 * time.Second
+)
 
 func (s *Server) handleLive(w http.ResponseWriter, r *http.Request) {
 	conn, err := liveUpgrader.Upgrade(w, r, nil)
@@ -93,6 +97,11 @@ func (s *Server) handleLive(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if s.HasStreamingLive() {
+		conn.WriteJSON(map[string]string{"type": "error", "error": "已有另一场实时录音正在进行，请先停止当前录音"})
+		return
+	}
+
 	var meeting *store.Meeting
 	resume := false
 	if start.MeetingID != "" {
@@ -118,14 +127,15 @@ func (s *Server) handleLive(w http.ResponseWriter, r *http.Request) {
 		}
 		meeting = m
 	}
-	// Claim before publishing "recording" or touching the PCM file. Recovery
-	// and another resume must not race with session setup or finalization.
-	if !s.claimLive(meeting.ID) {
-		conn.WriteJSON(map[string]string{"type": "error", "error": "该会议正在录制或收尾中"})
+	// Claim before publishing "recording" or touching the PCM file. Recovery,
+	// concurrent fresh recordings, and another resume must not race with setup.
+	if errMsg := s.claimStreamingLive(meeting.ID); errMsg != "" {
+		conn.WriteJSON(map[string]string{"type": "error", "error": errMsg})
 		return
 	}
 	handedOff := false
 	defer func() {
+		s.releaseStreamingLive(meeting.ID)
 		if !handedOff {
 			s.markLive(meeting.ID, false)
 		}
@@ -205,6 +215,12 @@ func (s *Server) handleLive(w http.ResponseWriter, r *http.Request) {
 	liveChunkSeconds := s.cfg.LiveChunkSeconds
 	if rt, err := jobs.LoadRuntime(ctx, s.cfg, s.st, nil); err == nil {
 		liveChunkSeconds = rt.LiveChunkSeconds
+		// 录音开始时在后台提前按需拉起本机 ASR 引擎，等首个分块凑齐时服务已就绪。
+		go func(baseURL string) {
+			if err := s.ensureLocalASR(context.Background(), baseURL); err != nil {
+				log.Printf("live: ensure local asr: %v", err)
+			}
+		}(rt.LiveClient.BaseURL)
 	}
 
 	conn.WriteJSON(map[string]string{"type": "started", "meetingId": meeting.ID})
@@ -220,12 +236,35 @@ func (s *Server) handleLive(w http.ResponseWriter, r *http.Request) {
 	windowIdx := resumeWindow // serial per meeting: rollingBusy guarantees ordering
 	rollingBusy := make(chan struct{}, 1)
 
+	// 保活 + 超时检测：防止浏览器崩溃或半开 TCP 连接永久锁死 liveActive / ASR。
+	_ = conn.SetReadDeadline(time.Now().Add(liveReadTimeout))
+	conn.SetPongHandler(func(string) error {
+		return conn.SetReadDeadline(time.Now().Add(liveReadTimeout))
+	})
+	pingDone := make(chan struct{})
+	defer close(pingDone)
+	go func() {
+		ticker := time.NewTicker(livePingInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-pingDone:
+				return
+			case <-ticker.C:
+				if err := conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(5*time.Second)); err != nil {
+					return
+				}
+			}
+		}
+	}()
+
 	for {
 		mt, data, err := conn.ReadMessage()
 		if err != nil {
 			log.Printf("live: connection closed (%v), finalizing meeting %s", err, meeting.ID)
 			break
 		}
+		_ = conn.SetReadDeadline(time.Now().Add(liveReadTimeout))
 		switch mt {
 		case websocket.BinaryMessage:
 			if _, err := pcmFile.Write(data); err != nil {
@@ -259,8 +298,13 @@ func (s *Server) handleLive(w http.ResponseWriter, r *http.Request) {
 			var msg struct {
 				Type string `json:"type"`
 			}
-			if json.Unmarshal(data, &msg) == nil && msg.Type == "stop" {
-				goto done
+			if json.Unmarshal(data, &msg) == nil {
+				if msg.Type == "stop" {
+					goto done
+				}
+				if msg.Type == "ping" {
+					_ = conn.WriteJSON(map[string]string{"type": "pong"})
+				}
 			}
 		}
 	}
@@ -377,6 +421,10 @@ func (s *Server) rollingTranscribe(meetingID, pcmPath string, from, to int64, la
 			}
 		}
 	}
+	if err := s.ensureLocalASR(ctx, rt.LiveClient.BaseURL); err != nil {
+		fail(err)
+		return
+	}
 	log.Printf("live: rolling pass meeting %s, %.0fs-%.0fs (%d speaker refs)",
 		meetingID, offsetS, offsetS+durS, len(rt.LiveClient.Speakers))
 	segs, err := transcribe.TranscribeWithRetry(ctx, rt.LiveClient,
@@ -396,6 +444,11 @@ func (s *Server) finalizeLive(meetingID, dir, pcmPath string, rolledBytes, pcmBy
 	if pcmBytes == 0 {
 		log.Printf("live: meeting %s received no audio", meetingID)
 		s.st.SetMeetingStatus(ctx, meetingID, "failed")
+		s.hub.Broadcast(map[string]any{
+			"type": "job-progress", "meetingId": meetingID,
+			"jobType": "live", "status": "failed", "progress": 100,
+			"message": "未采集到有效音频",
+		})
 		return
 	}
 	if pcmBytes > rolledBytes {
@@ -450,6 +503,33 @@ func (s *Server) markLive(meetingID string, active bool) {
 	} else {
 		delete(s.liveActive, meetingID)
 	}
+}
+
+// claimStreamingLive 保证同一时刻只允许一场正在采音的 live 会话，且不会与同会议的尾段收尾冲突。
+func (s *Server) claimStreamingLive(meetingID string) string {
+	s.liveMu.Lock()
+	defer s.liveMu.Unlock()
+	if s.liveActive == nil {
+		s.liveActive = make(map[string]bool)
+	}
+	if s.liveStreaming == nil {
+		s.liveStreaming = make(map[string]bool)
+	}
+	if s.liveActive[meetingID] {
+		return "该会议正在录制或收尾中"
+	}
+	if len(s.liveStreaming) > 0 {
+		return "已有另一场实时录音正在进行，请先停止当前录音"
+	}
+	s.liveActive[meetingID] = true
+	s.liveStreaming[meetingID] = true
+	return ""
+}
+
+func (s *Server) releaseStreamingLive(meetingID string) {
+	s.liveMu.Lock()
+	defer s.liveMu.Unlock()
+	delete(s.liveStreaming, meetingID)
 }
 
 // claimLive atomically reserves a recording through setup and finalization.
