@@ -7,8 +7,10 @@ HOST=${HOST:-127.0.0.1}   # 要给局域网用：HOST=0.0.0.0 ./start.sh
 # 这里是本地专用部署，放到 16 以支持 5 人以上的会议。
 MAX_KNOWN_SPEAKERS=${MAX_KNOWN_SPEAKERS:-16}
 
-if pgrep -f "funasr_openai_server.py.*--port $PORT" >/dev/null; then
-  echo "ℹ️  服务已在运行（PID $(pgrep -f "funasr_openai_server.py.*--port $PORT" | head -1)），跳过启动"
+pattern="funasr_openai_server[.]py[[:space:]].*--port ${PORT}([[:space:]]|$)"
+pid=$(pgrep -f "$pattern" | head -1)
+if [[ -n "$pid" ]]; then
+  echo "已有转录进程（PID $pid），等待接口就绪"
 elif lsof -nP -iTCP:"$PORT" -sTCP:LISTEN >/dev/null 2>&1; then
   echo "❌ 端口 $PORT 被其他程序占用：" && lsof -nP -iTCP:"$PORT" -sTCP:LISTEN && exit 1
 else
@@ -16,7 +18,9 @@ else
   nohup nice -n 10 .venv/bin/python funasr_openai_server.py \
     --host "$HOST" --port "$PORT" --speaker-db "" \
     --max-known-speakers "$MAX_KNOWN_SPEAKERS" \
-    >> funasr_api.log 2>&1 & disown
+    < /dev/null >> funasr_api.log 2>&1 &
+  pid=$!
+  disown
   echo "已启动，等待 HTTP 就绪..."
 fi
 
@@ -27,6 +31,11 @@ for i in $(seq 1 "$wait_seconds"); do
     echo "✅ HTTP 就绪（${i}秒）  http://$HOST:$PORT/v1"
     echo "⚠️  模型是懒加载的，此刻还没进内存。首次转写前请跑 ./warmup.sh"
     exit 0
+  fi
+  if ! kill -0 "$pid" 2>/dev/null; then
+    echo "转录进程已退出。日志：$PWD/funasr_api.log"
+    tail -n 3 funasr_api.log 2>/dev/null
+    exit 1
   fi
   sleep 1
 done

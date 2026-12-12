@@ -1,4 +1,6 @@
 {
+  "录制中断": "Recording interrupted",
+  "录制未正常结束。可以先查看已有转录并生成纪要，结尾可能不完整。选择「标记录制结束」可恢复已录音频并尝试补转尾段。": "Recording ended unexpectedly. You can review the saved transcript and generate notes now. The ending may be incomplete. Mark the recording as ended to recover the audio and attempt to transcribe the remaining segment.",
   "麦 + 系统": "Mic + system",
   "麦克风 + 系统音频": "Mic + system audio",
   "useApp 必须在 App 上下文内使用": "useApp requires an App provider",

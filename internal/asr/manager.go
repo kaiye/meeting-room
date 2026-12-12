@@ -342,7 +342,7 @@ func (m *Manager) httpReady(ctx context.Context) bool {
 func (m *Manager) processInfo(ctx context.Context) (int, int) {
 	pctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(pctx, "pgrep", "-f", fmt.Sprintf("funasr_openai_server.py.*--port %d", m.port)).Output()
+	out, err := exec.CommandContext(pctx, "pgrep", "-f", fmt.Sprintf("funasr_openai_server[.]py[[:space:]].*--port %d([[:space:]]|$)", m.port)).Output()
 	if err != nil {
 		return 0, 0
 	}

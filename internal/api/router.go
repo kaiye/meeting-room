@@ -185,11 +185,30 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
+func (s *Server) setLiveState(m *store.Meeting) {
+	if m.Status != "recording" {
+		return
+	}
+	s.liveMu.Lock()
+	defer s.liveMu.Unlock()
+	switch {
+	case s.liveStreaming[m.ID]:
+		m.LiveState = "streaming"
+	case s.liveActive[m.ID]:
+		m.LiveState = "finalizing"
+	default:
+		m.LiveState = "interrupted"
+	}
+}
+
 func (s *Server) listMeetings(w http.ResponseWriter, r *http.Request) {
 	meetings, err := s.st.ListMeetings(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	for i := range meetings {
+		s.setLiveState(&meetings[i])
 	}
 	writeJSON(w, http.StatusOK, meetings)
 }
@@ -271,6 +290,7 @@ func (s *Server) getMeeting(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
+	s.setLiveState(meeting)
 	resp := map[string]any{"meeting": meeting}
 	if job, err := s.st.GetLatestJob(r.Context(), meeting.ID); err == nil {
 		resp["job"] = job
@@ -410,7 +430,7 @@ func (s *Server) cancelSummarize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !found {
-		writeError(w, http.StatusNotFound, "没有进行中的总结任务")
+		writeJSON(w, http.StatusOK, map[string]string{"status": "idle"})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "cancelling"})

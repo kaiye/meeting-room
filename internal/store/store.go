@@ -122,6 +122,7 @@ func (s *Store) Migrate(ctx context.Context) error {
 func (s *Store) Close() error { return s.db.Close() }
 
 type Meeting struct {
+	LiveState       string   `db:"-" json:"liveState,omitempty"`
 	ID              string   `db:"id" json:"id"`
 	Title           string   `db:"title" json:"title"`
 	Status          string   `db:"status" json:"status"`

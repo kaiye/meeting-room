@@ -40,7 +40,10 @@ final class MeetingRoomApp: NSObject, NSApplicationDelegate, NSWindowDelegate,
             serviceLabel.centerYAnchor.constraint(equalTo: splash.centerYAnchor),
             serviceLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 520),
         ])
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 800),
+        let available = NSScreen.main?.visibleFrame.size ?? NSSize(width: 1440, height: 960)
+        let initialSize = NSSize(width: min(1440, available.width * 0.95),
+                                 height: min(960, available.height * 0.92))
+        window = NSWindow(contentRect: NSRect(origin: .zero, size: initialSize),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable],
                           backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -59,32 +62,71 @@ final class MeetingRoomApp: NSObject, NSApplicationDelegate, NSWindowDelegate,
             )
         }
         updateMenu()
-        do { try startServer() }
-        catch {
-            serviceLabel.stringValue = error.localizedDescription
-            window.makeKeyAndOrderFront(nil)
-            return
+        window.makeKeyAndOrderFront(nil)
+        Task {
+            do {
+                try await startServer()
+                showMeetingRoom()
+            } catch {
+                serviceLabel.stringValue = error.localizedDescription
+            }
         }
-        showMeetingRoom()
     }
 
+    private var activeData: URL!
+    private let currentKey = "meetingStoragePath"
+    private let pendingKey = "pendingMeetingStoragePath"
+    private var storageLock: FileHandle?
     private let server = Process()
     private let lifetime = Pipe()
     private let instanceID = UUID().uuidString
 
-    private func startServer() throws {
+    private func startServer() async throws {
         let fm = FileManager.default
         let resources = Bundle.main.resourceURL!
-        let data = try fm.url(for: .applicationSupportDirectory, in: .userDomainMask,
+        let support = try fm.url(for: .applicationSupportDirectory, in: .userDomainMask,
                               appropriateFor: nil, create: true).appendingPathComponent("Meeting Room")
-        let asr = data.appendingPathComponent("asr-service")
+        try fm.createDirectory(at: support, withIntermediateDirectories: true)
+        let lockFD = open(support.appendingPathComponent(".desktop.lock").path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+        guard lockFD >= 0 else { throw POSIXError(.EACCES) }
+        storageLock = FileHandle(fileDescriptor: lockFD, closeOnDealloc: true)
+        guard flock(lockFD, LOCK_EX | LOCK_NB) == 0 else {
+            throw Failure(desktopText("Meeting Room is already running.", "Meeting Room 已在运行。"))
+        }
+        let defaults = UserDefaults.standard
+        let saved = defaults.string(forKey: currentKey)
+        var data = saved.map { URL(fileURLWithPath: $0) } ?? support
+        if saved != nil && !fm.isReadableFile(atPath: data.appendingPathComponent("meetingroom.db").path) {
+            throw Failure(desktopText("Meeting data is unavailable. Reconnect the drive and reopen the app.", "无法访问会议数据。请重新连接存储设备后打开应用。") + "\n" + data.path)
+        }
+        if let pending = defaults.string(forKey: pendingKey) {
+            let target = URL(fileURLWithPath: pending)
+            do {
+                if target.path != data.path {
+                    serviceLabel.stringValue = desktopText("Copying meeting data…", "正在复制会议数据…")
+                    let source = data
+                    try await Task.detached(priority: .userInitiated) {
+                        try MeetingStorage.copyLibrary(from: source, to: target)
+                    }.value
+                }
+                defaults.set(target.path, forKey: currentKey)
+                data = target
+            } catch {
+                let alert = NSAlert(error: error)
+                alert.messageText = desktopText("Folder change failed. Continuing with the original data.", "更改目录失败，将继续使用原有会议数据。")
+                alert.runModal()
+            }
+            defaults.removeObject(forKey: pendingKey)
+        }
+        activeData = data
+        let asr = support.appendingPathComponent("asr-service")
         try fm.createDirectory(at: asr, withIntermediateDirectories: true)
         for source in try fm.contentsOfDirectory(at: resources.appendingPathComponent("asr-service"),
                                                   includingPropertiesForKeys: nil) {
             let dest = asr.appendingPathComponent(source.lastPathComponent)
             try Data(contentsOf: source).write(to: dest, options: .atomic)
         }
-        let log = data.appendingPathComponent("desktop.log")
+        let log = support.appendingPathComponent("desktop.log")
         if !fm.fileExists(atPath: log.path) { fm.createFile(atPath: log.path, contents: nil) }
         let handle = try FileHandle(forWritingTo: log)
         try handle.seekToEnd()
@@ -98,15 +140,16 @@ final class MeetingRoomApp: NSObject, NSApplicationDelegate, NSWindowDelegate,
         env["MEETING_ROOM_DESKTOP"] = instanceID
         env["MEETING_ROOM_ADDR"] = origin.host! + ":" + String(origin.port!)
         env["MEETING_ROOM_DATA_DIR"] = data.path
+        env["MEETING_ROOM_DB"] = data.appendingPathComponent("meetingroom.db").path
         env["MEETING_ROOM_ASR_DIR"] = asr.path
-        env["MEETING_ROOM_MODEL_DIR"] = data.appendingPathComponent("models").path
+        env["MEETING_ROOM_MODEL_DIR"] = support.appendingPathComponent("models").path
         env["MEETING_ROOM_WEB_DIR"] = resources.appendingPathComponent("web").path
         server.environment = env
         try server.run()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        if server.isRunning { server.terminate() }
+        if server.isRunning { server.terminate(); server.waitUntilExit() }
     }
 
     func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
@@ -144,7 +187,7 @@ final class MeetingRoomApp: NSObject, NSApplicationDelegate, NSWindowDelegate,
         if loaded, recorder.state != .idle || wantsRecordingPage {
             revealRecordingPage()
         }
-        if !loaded { connect() }
+        if !loaded && server.isRunning { connect() }
     }
 
     @objc private func openRecordingPage() {
@@ -279,6 +322,23 @@ final class MeetingRoomApp: NSObject, NSApplicationDelegate, NSWindowDelegate,
         Task {
             do {
                 switch action {
+                case "storage", "chooseStorage", "cancelStorage":
+                    let defaults = UserDefaults.standard
+                    if action == "chooseStorage" {
+                        let panel = NSOpenPanel()
+                        panel.canChooseFiles = false
+                        panel.canChooseDirectories = true
+                        panel.canCreateDirectories = true
+                        panel.prompt = desktopText("Choose folder", "选择文件夹")
+                        if await panel.beginSheetModal(for: window) == .OK, let parent = panel.url {
+                            let target = parent.resolvingSymlinksInPath().appendingPathComponent("Meeting Room Data")
+                            try MeetingStorage.validate(target, source: activeData)
+                            defaults.set(target.path, forKey: pendingKey)
+                        }
+                    } else if action == "cancelStorage" {
+                        defaults.removeObject(forKey: pendingKey)
+                    }
+                    replyHandler(["current": activeData.path, "pending": defaults.string(forKey: pendingKey) ?? ""], nil)
                 case "language":
                     UserDefaults.standard.set(body["language"] as? String == "zh" ? "zh" : "en", forKey: "interfaceLanguage")
                     configureMenu()

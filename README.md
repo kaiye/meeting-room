@@ -1,121 +1,58 @@
 # Meeting Room
 
-面向**本地自部署**的会议音频转录(带说话人分离)+ 纪要服务。数据全部留在你自己的机器上,不经过任何第三方。技术栈:Go 1.25 + Gorilla mux/websocket + sqlx + SQLite,编译产物是**单个二进制**,不依赖数据库服务或容器。
+**English** · [简体中文](README.zh-CN.md)
 
-上传音频或直接用浏览器录音 → 本地任务队列 → ffmpeg 归一化 → **10 分钟大段串行**提交 OpenAI 兼容转录服务(diarized_json)→ 段级说话人/时间戳入库 → WebSocket 进度推送 → LLM 生成纪要。
+Record a meeting or import an audio file, review a timestamped transcript by speaker, and generate meeting notes. Meeting Room runs as a macOS app or a self-hosted web app. You can transcribe locally and choose a separate model for notes.
 
-## 架构
+## Install on macOS
 
-```
-浏览器 (React + Vite,由服务端托管)
-   │ REST (mux)               │ WebSocket (gorilla/websocket)
-   ▼                          ▼
-┌─────────────────────────────────────────────┐
-│ meeting-room (Go 单二进制)                  │
-│  ├─ internal/api        REST + WS 入口      │
-│  ├─ internal/ws         事件广播 Hub        │
-│  ├─ internal/jobs       转录 worker         │
-│  ├─ internal/transcribe OpenAI 兼容客户端    │
-│  ├─ internal/audio      ffmpeg 归一化       │
-│  └─ internal/store      sqlx + migrations   │
-└──────┬──────────┬───────────┬──────────────┘
-       ▼          ▼           ▼
-  SQLite 单文件   ./data 目录   asr-service/(自带,本地 CPU 推理)
-```
+**[Download Meeting Room for Apple Silicon](https://github.com/kaiye/meeting-room/releases/latest/download/Meeting-Room-macOS-arm64.dmg)** · [Release notes](https://github.com/kaiye/meeting-room/releases/latest)
 
-设计要点(实测得出,勿改):
+Requires macOS 15 or later. Open the DMG, drag **Meeting Room** into **Applications**, then launch it. The current release is ad-hoc signed and has not been notarized by Apple. If macOS blocks the first launch, open **System Settings → Privacy & Security → Open Anyway** after trying to open the app.
 
-- **大段串行提交**(默认 600s):MOSS 类服务单推理锁,小段提交 RTF 恶化 4~8 倍;说话人编号只在单请求内一致。
-- 动态超时 `120s + 音频秒数 × 6`。
-- 时间戳重定基:服务返回段内相对时间,worker 加 chunk 偏移得到全程绝对时间。
-- 单 worker 串行消费任务:GPU 端只有一个锁,服务端并发只会排队。
+The 0.1.1 installer is about 22 MB and includes FFmpeg and the web server. You can use a remote provider immediately with your credentials. The first local model download also installs the shared inference runtime (about 327 MB). The app handles both downloads without a separate Python or Homebrew installation.
 
-## 快速开始
+## Transcribe your first meeting
 
-整套东西跑在你自己的机器上,音频、转录和数据库都不出本机。分两部分:
+1. Open **Settings → Transcription**. Choose a local model or a remote transcription service. One model handles both live recordings and imported files.
+   - **Local:** On Apple Silicon, the recommended model is **Qwen3-ASR-1.7B** (8-bit, about 2.47 GB plus supporting models). Download it in Settings and select it for use. **Fun-ASR-Nano** and **Paraformer (Chinese)** are also available. Weights come from Hugging Face or ModelScope.
+   - **Remote:** Enter your provider’s OpenAI-compatible base URL, model name, and API key if required. Choose a model that supports transcription with speaker segments. Test the connection and save.
+2. Start a microphone recording or import an existing audio file. On macOS, **Mic + system audio** also captures playback from all apps, including Zoom, Teams, and browsers. Grant the requested recording permissions. In the web app, supported browsers can include audio from a tab you choose to share.
+3. Open the meeting in **History** to play the audio, review speaker segments, or transcribe it again. To generate notes, configure **Settings → Summary model** with an OpenAI-compatible chat service, then choose a notes template in the meeting. You can revise the notes and download them as Markdown.
 
-**1. 转录服务**(Python,CPU 推理,只需装一次)
+The interface defaults to English. Switch to Chinese in **Settings → Interface language**. Transcription language and file/live chunk lengths are separate options under **Transcription → Advanced settings**.
 
-```bash
-cd asr-service
-./install.sh     # 前置检查 + 依赖(首次 3-10 分钟)
-./start.sh       # 启动在 127.0.0.1:8100
-./warmup.sh      # 预热,触发模型下载(首次 2.1GB)
-./selftest.sh    # 自检,6 项全绿才算装好
-```
+## Meeting context and data
 
-需要 ffmpeg、Python 3.10-3.12、8GB 以上内存。细节见 [asr-service/README.md](asr-service/README.md)。
+- Add a participant’s name, nicknames, and voice sample under **Members** to help identify speakers. Use the **Glossary** for terminology and common mistranscriptions.
+- Subscribe to an iCal (.ics) calendar in **Settings → Calendar** to start from a scheduled meeting. Built-in notes templates follow the interface language, and you can create templates with your own prompts.
+- The desktop app stores the meeting database and recordings in `~/Library/Application Support/Meeting Room`. In **Settings → Storage**, choose a new location and relaunch to copy the database, recordings and voice samples. The old folder is kept as a backup. Source deployments use `./data/` by default. A remote transcription provider receives audio, and the configured summary provider receives transcript and meeting context. For local processing of both, use a local transcription model and a locally hosted chat service.
 
-**2. 主服务**(Go,单二进制,数据库自带)
+## Self-host the web app
 
-```bash
+Install **Go 1.25 or later** and **FFmpeg**. From the repository root, run:
+
+```sh
 go build -o meeting-room ./cmd/server
-./meeting-room                      # 打开 http://localhost:8090
+MEETING_ROOM_ADDR=127.0.0.1:8090 ./meeting-room
 ```
 
-界面是预构建的:`frontend/dist/` 随仓库分发,clone 下来直接 `go build` 就是完整的 Web UI,
-不需要装 Node。只有改了 `frontend/src/` 才需要重新构建:
+Open [localhost:8090](http://localhost:8090). The repository includes the built interface in `frontend/dist/`. To use remote transcription, configure the service in Settings. To run local inference from source, install Python 3.10–3.12 and run `(cd asr-service && ./install.sh)`, then download the model in Settings. Qwen uses MLX on Apple Silicon. [Local service details](asr-service/README.md)
 
-```bash
-cd frontend && pnpm install && pnpm build    # npm / yarn 同理
+For Docker, run `docker compose up --build` from the repository root. Compose runs the web server and FFmpeg with a named data volume. Configure a separate transcription endpoint in Settings. To reach a service on the Docker host, use a host-reachable address such as `http://host.docker.internal:8100/v1` and configure that service to accept container connections.
+
+## Development and API
+
+After editing the frontend, rebuild it with `pnpm --dir frontend install --frozen-lockfile` and `pnpm --dir frontend build`. [macOS build instructions](desktop/README.md)
+
+The REST API is under `/api/v1`. To import an audio file on the local server:
+
+```sh
+curl -F file=@meeting.wav -F language=en http://localhost:8090/api/v1/meetings/import
 ```
 
-服务启动时优先托管 `frontend/dist/`(路径可用 `MEETING_ROOM_WEB_DIR` 覆盖);
-该目录不存在时回退到编译进二进制的简版页面,只够应急,功能不全。
+The response contains the meeting and its queued job. Use `GET /api/v1/meetings/{id}` for status and `GET /api/v1/meetings/{id}/transcript` for speaker segments and timestamps. If `MEETING_ROOM_API_TOKEN` is set, send `Authorization: Bearer <token>` on API calls. [Routes](internal/api/router.go) · [Deployment settings](.env.example)
 
-首次打开后在设置里把转录服务地址填成 `http://127.0.0.1:8100/v1`,选 `fun-asr-nano-diarize`
-模型;纪要用的 LLM(Ollama 等 OpenAI 兼容服务)也在同一页配置。
+## License
 
-数据库和音频都在 `./data/` 下,备份就是复制这个目录。
-
-想跑在容器里也可以:`cp .env.example .env && docker compose up --build`(仅主服务)。
-
-冒烟测试:
-
-```bash
-TOKEN=change-me
-# 上传音频 → 返回 meeting + job
-curl -H "Authorization: Bearer $TOKEN" \
-  -F file=@meeting.wav -F title="周会" -F language=zh \
-  http://localhost:8090/api/v1/meetings/import
-
-# 进度(也可 websocket 连 /api/v1/ws?token=$TOKEN)
-curl -H "Authorization: Bearer $TOKEN" http://localhost:8090/api/v1/meetings/<id>
-
-# 转录结果(带 speaker / startMs / endMs)
-curl -H "Authorization: Bearer $TOKEN" http://localhost:8090/api/v1/meetings/<id>/transcript
-```
-
-## API
-
-| Method | Path | 说明 |
-|---|---|---|
-| POST | `/api/v1/meetings/import` | multipart 上传(file, title?, language?),返回 202 + job |
-| GET | `/api/v1/meetings` | 会议列表 |
-| GET | `/api/v1/meetings/{id}` | 会议详情 + 最近 job 状态 |
-| GET | `/api/v1/meetings/{id}/transcript` | 转录段(speaker/startMs/endMs/text) |
-| POST | `/api/v1/meetings/{id}/retranscribe` | 重转录 |
-| DELETE | `/api/v1/meetings/{id}` | 删除(含音频文件) |
-| GET | `/api/v1/settings` | 当前生效配置(transcribe + summary) |
-| PUT | `/api/v1/settings/transcribe` | 保存转录服务配置 `{baseUrl, model, apiKey}` |
-| POST | `/api/v1/settings/transcribe/test` | 测试连通性(body 传配置=保存前验证;空 body=测当前配置) |
-| PUT | `/api/v1/settings/summary` | 保存总结 LLM 配置 `{baseUrl, model, apiKey}` |
-| GET | `/api/v1/ws` | WebSocket,推送 `job-progress` 事件 |
-
-上表是主要接口。声纹管理、评论、纪要模板、日历等完整路由见 `internal/api/router.go`。
-
-**配置模型**:转录/总结服务的地址、模型、key 都在**界面(设置 API)里配,存数据库**——本地 MOSS、局域网部署、线上 OpenAI(`https://api.openai.com/v1`)可随时切换,不用重启。`.env` 里的 `TRANSCRIBE_*` 只是部署级默认值,界面留空的字段才会用到。
-
-**认证**:`MEETING_ROOM_API_TOKEN` 为空(默认)= 不鉴权,本地随便用;部署给团队时设一个 token,请求带 `Authorization: Bearer <token>`(WS 用 `?token=`)。
-
-## 致谢
-
-转录服务基于 [FunASR](https://github.com/modelscope/FunASR)(Apache-2.0)。模型不随仓库分发,
-由 `warmup.sh` 在首次运行时从 ModelScope 下载,各自适用其自身许可证:
-语音识别 [Fun-ASR-Nano-2512](https://modelscope.cn/models/FunAudioLLM/Fun-ASR-Nano-2512)、
-声纹 [CAM++](https://modelscope.cn/models/iic/speech_campplus_sv_zh-cn_16k-common)(Apache-2.0)。
-商用前请自行核对模型页面的授权条款。
-
-## 许可证
-
-[MIT](LICENSE)
+Meeting Room is released under the [MIT License](LICENSE). Model weights have their own licenses. [Qwen3-ASR 8-bit](https://huggingface.co/mlx-community/Qwen3-ASR-1.7B-8bit) · [Fun-ASR-Nano](https://modelscope.cn/models/FunAudioLLM/Fun-ASR-Nano-2512) · [FunASR](https://github.com/modelscope/FunASR)

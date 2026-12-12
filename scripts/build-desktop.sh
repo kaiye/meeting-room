@@ -19,7 +19,7 @@ export MACOSX_DEPLOYMENT_TARGET=15.0
 GOCACHE="$build/cache/go" go build -trimpath -o "$res/meeting-room-server" ./cmd/server
 (cd frontend && ./node_modules/.bin/tsc --noEmit && ./node_modules/.bin/vite build --outDir "$res/web")
 swiftc -target arm64-apple-macos15 -swift-version 5 -O -parse-as-library -module-cache-path "$build/cache/swift" \
-  desktop/{App,LiveRecorder,SystemAudio,SummaryExport}.swift -o "$contents/MacOS/MeetingRoom"
+  desktop/{App,LiveRecorder,SystemAudio,SummaryExport,MeetingStorage}.swift -o "$contents/MacOS/MeetingRoom"
 cp desktop/Info.plist "$contents"
 node scripts/desktop-icon.cjs "$res/MeetingRoom.icns"
 cp "$audio/ffmpeg" "$res"
@@ -35,6 +35,6 @@ codesign --force --sign - "$res/ffmpeg"
 codesign --force --sign - "$bundle"
 codesign --verify --deep --strict "$bundle"
 ln -s /Applications "$stage/Applications"
-image="$build/Meeting-Room-macOS-arm64.dmg"
+image="${DESKTOP_DMG_PATH:-$build/Meeting-Room-macOS-arm64.dmg}"
 hdiutil create -ov -format UDZO -fs HFS+ -volname 'Meeting Room' -srcfolder "$stage" "$image"
 hdiutil verify "$image"

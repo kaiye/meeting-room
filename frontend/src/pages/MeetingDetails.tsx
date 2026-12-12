@@ -277,17 +277,8 @@ export default function MeetingDetails() {
         method: 'POST',
         body: JSON.stringify({ template: selectedTpl, customPrompt, promptLanguage: locale() }),
       })
-      // Keep the previous content readable while regenerating; the timer
-      // starts from now, not from the last generation's timestamp.
       setSCancelling(false)
-      setSummary((s) => ({
-        ...(s ?? ({} as Summary)),
-        meetingId: id!,
-        template: selectedTpl,
-        customPrompt,
-        status: 'generating',
-        updatedAt: new Date().toISOString(),
-      }))
+      await load()
     } catch (e: any) {
       setActionErr(e.message)
     }
@@ -430,7 +421,8 @@ export default function MeetingDetails() {
   const cancelSummarize = async () => {
     setSCancelling(true)
     try {
-      await api(`/meetings/${id}/summarize/cancel`, { method: 'POST' })
+      const result = await api<{status: string}>(`/meetings/${id}/summarize/cancel`, { method: 'POST' })
+      if (result.status === 'idle') { setSCancelling(false); await load() }
     } catch (e: any) {
       setActionErr(e.message)
       setSCancelling(false)
@@ -858,7 +850,8 @@ export default function MeetingDetails() {
   const generating = summary?.status === 'generating'
   // While recording finalizes or transcription runs, the transcript is
   // still growing — generating now would miss the ending.
-  const transcriptSettling = meeting?.status === 'recording' || meeting?.status === 'processing' || !!transcribing
+  const interrupted = meeting?.liveState === 'interrupted' && !liveHere
+  const transcriptSettling = (meeting?.status === 'recording' && !interrupted) || meeting?.status === 'processing' || !!transcribing
 
   // Live elapsed / ETA readout while transcription or summarization runs.
   useEffect(() => {
@@ -989,11 +982,11 @@ export default function MeetingDetails() {
 
       {actionErr && <div className="rounded-md border border-danger-border bg-danger-soft px-4 py-2 text-sm text-danger">{actionErr}</div>}
 
-      {meeting.status === 'recording' && !liveHere && (
+      {interrupted && (
         <div className="flex items-center gap-3 rounded-md border border-warn-border bg-warn-soft px-4 py-2.5 text-sm text-warn">
           <AlertCircle size={16} className="shrink-0" />
           <span className="min-w-0 flex-1 text-ink">
-            {ui("这场会议还停在「录制中」，但本机没有在录它。标记停止会保存已录音频并补全尾段转录。")} </span>
+            {ui("录制未正常结束。可以先查看已有转录并生成纪要，结尾可能不完整。选择「标记录制结束」可恢复已录音频并尝试补转尾段。")} </span>
           <button
             type="button"
             onClick={stopStranded}

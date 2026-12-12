@@ -40,8 +40,8 @@ func TestMigrateIsIdempotent(t *testing.T) {
 	if err := st.db.GetContext(ctx, &n, `SELECT count(*) FROM schema_migrations`); err != nil {
 		t.Fatal(err)
 	}
-	if n != 3 {
-		t.Errorf("schema_migrations has %d rows, want 3", n)
+	if n != 4 {
+		t.Errorf("schema_migrations has %d rows, want 4", n)
 	}
 }
 
@@ -189,5 +189,28 @@ func TestConcurrentWrites(t *testing.T) {
 	}
 	if len(segs) != 200 {
 		t.Errorf("got %d segments, want 200", len(segs))
+	}
+}
+
+func TestEarlySummaryFailureEndsGeneratingState(t *testing.T) {
+	st := testStore(t)
+	ctx := context.Background()
+	m, err := st.CreateMeeting(ctx, "test", "en", "", "live")
+	if err != nil {
+		t.Fatal(err)
+	}
+	j, err := st.StartSummarizeJob(ctx, m.ID, "default", "", "en")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.FinishJob(ctx, j.ID, "failed", context.Canceled); err != nil {
+		t.Fatal(err)
+	}
+	summary, err := st.GetSummary(ctx, m.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if summary.Status != "failed" || summary.Error == nil || *summary.Error != context.Canceled.Error() {
+		t.Fatal("summary did not reflect failed job")
 	}
 }

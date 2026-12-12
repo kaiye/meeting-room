@@ -1,0 +1,58 @@
+# Meeting Room
+
+[English](README.md) · **简体中文**
+
+录制会议或导入音频，按说话人和时间戳回听转录，再生成会议纪要。Meeting Room 提供 macOS 客户端，也支持自部署 Web 版。转录可以在本机完成，纪要模型可以单独配置。
+
+## 安装 macOS 客户端
+
+**[下载 Apple Silicon 安装包](https://github.com/kaiye/meeting-room/releases/latest/download/Meeting-Room-macOS-arm64.dmg)** · [版本说明](https://github.com/kaiye/meeting-room/releases/latest)
+
+需要 macOS 15 或更新版本。打开 DMG，将 **Meeting Room** 拖入「应用程序」后启动。当前版本采用临时签名，未经 Apple 公证。如果首次启动被系统拦截，请在尝试打开应用后，进入「系统设置 → 隐私与安全性」，选择「仍要打开」。
+
+0.1.1 安装包约 22 MB，内含 FFmpeg 和 Web 服务。使用远程转录时，填好服务配置即可开始。首次下载本地模型时，应用还会自动安装共用的推理运行时（约 327 MB），无需另装 Python 或 Homebrew。
+
+## 完成第一次会议转录
+
+1. 打开「设置 → 转录服务」，选择本地模型或远程转录服务。实时录音和文件转录共用所选模型。
+   - **本地模型**：Apple Silicon 推荐 **Qwen3-ASR-1.7B**（8 位量化，权重约 2.47 GB，另有辅助模型）。在设置中下载并选用，也可以按需安装 **Fun-ASR-Nano** 或 **Paraformer 中文**。权重来自 Hugging Face 或 ModelScope。
+   - **远程服务**：填写兼容 OpenAI 接口的服务地址、模型名，以及服务需要的 API Key。选择支持按说话人返回转录片段的模型，测试连接后保存。
+2. 开始麦克风录音，或导入已有音频。macOS 客户端可以选择「麦克风 + 系统音频」，同时录入 Zoom、Teams、浏览器等所有应用播放的声音，首次使用时按系统提示授权。Web 版则可在支持的浏览器中录入所选标签页共享的声音。
+3. 从历史记录打开会议，可以回听录音、查看各说话人的转录片段，也可以重新转录。生成纪要前，先在「设置 → 纪要模型」配置兼容 OpenAI 的对话服务，再到会议详情选择纪要模板。生成后可改写纪要并下载 Markdown 文件。
+
+界面默认使用英文，在 **Settings → Interface language** 可切换为中文。识别语言、文件分块时长和实时分块时长可在「转录服务 → 高级设置」单独调整。
+
+## 会议上下文与数据
+
+- 在成员页维护姓名、昵称和声纹样本，帮助识别发言人。在「名词表」中维护术语及其常见误写。
+- 在「设置 → 日历」添加 iCal（.ics）订阅地址，可以从当天的日程开始录音。内置纪要模板随界面语言切换，也可以创建模板并编写自己的提示词。
+- 桌面端的会议数据库和录音保存在 `~/Library/Application Support/Meeting Room`。可到「设置 → 存储」选择新位置，下次启动时会复制数据库、录音和声纹样本，原目录保留为备份。源码部署默认保存在 `./data/`。远程转录服务会收到音频，纪要服务会收到转录和会议上下文。如果希望两步都在本机完成，请选择本地转录模型，并为纪要配置本机运行的对话服务。
+
+## 自部署 Web 版
+
+安装 **Go 1.25 或更新版本**及 **FFmpeg**，然后在仓库根目录执行：
+
+```sh
+go build -o meeting-room ./cmd/server
+MEETING_ROOM_ADDR=127.0.0.1:8090 ./meeting-room
+```
+
+打开 [localhost:8090](http://localhost:8090)。仓库中的 `frontend/dist/` 已包含构建好的界面。使用远程转录时，在设置中配置服务即可。若要从源码运行本地推理，请安装 Python 3.10–3.12，执行 `(cd asr-service && ./install.sh)`，再到设置中下载模型。Qwen 通过 MLX 在 Apple Silicon 上运行。[本地转录服务说明](asr-service/README.md)
+
+使用 Docker 时，在仓库根目录执行 `docker compose up --build`。Compose 运行 Web 服务和 FFmpeg，数据保存在命名卷中。请在设置中配置独立的转录服务；若服务运行在宿主机，可填写容器能访问的地址，如 `http://host.docker.internal:8100/v1`，并确保该服务允许来自容器的连接。
+
+## 开发与 API
+
+修改前端后，依次运行 `pnpm --dir frontend install --frozen-lockfile` 和 `pnpm --dir frontend build` 重新构建界面。[macOS 客户端打包说明](desktop/README.md)
+
+REST API 使用 `/api/v1` 前缀。在本机服务上导入一份音频：
+
+```sh
+curl -F file=@meeting.wav -F language=zh http://localhost:8090/api/v1/meetings/import
+```
+
+响应包含会议及排队中的任务。使用 `GET /api/v1/meetings/{id}` 查询状态，使用 `GET /api/v1/meetings/{id}/transcript` 获取带说话人和时间戳的片段。如果已设置 `MEETING_ROOM_API_TOKEN`，API 请求需携带 `Authorization: Bearer <token>`。[完整路由](internal/api/router.go) · [部署配置](.env.example)
+
+## 许可证
+
+Meeting Room 采用 [MIT 许可证](LICENSE)。模型权重各自适用发布方的许可条款。[Qwen3-ASR 8 位量化版](https://huggingface.co/mlx-community/Qwen3-ASR-1.7B-8bit) · [Fun-ASR-Nano](https://modelscope.cn/models/FunAudioLLM/Fun-ASR-Nano-2512) · [FunASR](https://github.com/modelscope/FunASR)

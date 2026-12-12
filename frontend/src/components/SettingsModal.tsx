@@ -1,3 +1,4 @@
+import { desktopBridge } from '../desktopBridge'
 import { setLanguage, useLanguage, ui } from '../i18n'
 import { Loader2, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
@@ -22,7 +23,7 @@ type FullTemplate = Template & { prompt: string; builtin: boolean }
 export default function SettingsModal({ onClose }: { onClose: () => void }) {
   const language = useLanguage()
   const tr = (english: string, chinese: string) => language === 'zh' ? chinese : english
-  const [tab, setTab] = useState<'transcribe' | 'summary' | 'context' | 'templates' | 'calendar'>('transcribe')
+  const [tab, setTab] = useState<'transcribe' | 'summary' | 'context' | 'templates' | 'calendar' | 'storage'>('transcribe')
   const tabSlider = useSlidingIndicator(tab, language)
   const [calendarUrl, setCalendarUrl] = useState('')
   const [transcribe, setTranscribe] = useState<Section>(empty)
@@ -80,6 +81,22 @@ export default function SettingsModal({ onClose }: { onClose: () => void }) {
   const [fetching, setFetching] = useState(false)
   const [hint, setHint] = useState('')
   const [busy, setBusy] = useState(false)
+
+  const [storage, setStorage] = useState<{ current: string; pending: string }>()
+  const storageAction = useCallback(async (action: 'storage' | 'chooseStorage' | 'cancelStorage') => {
+    if (!desktopBridge) return
+    setBusy(true)
+    setHint('')
+    try {
+      const result = await desktopBridge.postMessage({action}) as { current: string; pending: string }
+      setStorage(result)
+    } catch (error) {
+      setHint(error instanceof Error ? error.message : String(error))
+    } finally { setBusy(false) }
+  }, [])
+  useEffect(() => {
+    if (tab === 'storage') void storageAction('storage')
+  }, [tab, storageAction])
 
   // Templates tab state
   const [templates, setTemplates] = useState<FullTemplate[]>([])
@@ -421,7 +438,7 @@ export default function SettingsModal({ onClose }: { onClose: () => void }) {
       onClose={onClose}
       wide
       footer={
-        tab === 'templates' ? (
+        tab === 'storage' ? undefined : tab === 'templates' ? (
           editing ? (
             <>
               <button type="button" onClick={() => setEditing(null)} className="mr-btn-secondary">
@@ -463,6 +480,7 @@ export default function SettingsModal({ onClose }: { onClose: () => void }) {
             ['context', tr("Glossary", "名词表")],
             ['templates', tr("Templates", "纪要模板")],
             ['calendar', tr("Calendar", "日历")],
+            ...(desktopBridge ? [['storage', tr('Storage', '存储')] as const] : []),
           ] as const
         ).map(([k, label]) => (
           <button
@@ -484,6 +502,18 @@ export default function SettingsModal({ onClose }: { onClose: () => void }) {
       <div key={tab} className="mr-tab-in custom-scrollbar max-h-[60vh] overflow-y-auto pr-1">
         {tab === 'transcribe' && sectionForm('transcribe')}
         {tab === 'summary' && sectionForm('summary')}
+        {tab === 'storage' && (
+          <div className="space-y-3 text-sm">
+            <div className="font-medium">{tr('Meeting data folder', '会议数据目录')}</div>
+            <p className="break-all select-text">{storage?.current}</p>
+            <p className="text-ink-2">{tr('Choose a location for a new “Meeting Room Data” folder. On next launch, the app copies the database, recordings and voice samples there and keeps the original as a backup.', '选择新位置后，下次启动时会将数据库、录音和声纹样本复制到该位置下的「Meeting Room Data」文件夹，原目录保留为备份。')}</p>
+            {storage?.pending && <p className="break-all select-text">{tr('On next launch', '下次启动使用')} · {storage.pending}</p>}
+            <div className="flex justify-end gap-2">
+              {storage?.pending && <button className="mr-btn-secondary" disabled={busy} onClick={() => storageAction('cancelStorage')}>{tr('Cancel change', '取消更改')}</button>}
+              <button className="mr-btn-secondary" disabled={busy || !storage} onClick={() => storageAction('chooseStorage')}>{tr('Choose folder…', '选择文件夹…')}</button>
+            </div>
+          </div>
+        )}
 
         {tab === 'context' && (
           <>

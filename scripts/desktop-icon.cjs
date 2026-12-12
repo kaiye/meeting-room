@@ -9,16 +9,16 @@ const fromFrontend = createRequire(path.join(frontend, 'package.json'))
 const React = fromFrontend('react')
 const { renderToStaticMarkup } = fromFrontend('react-dom/server')
 const { AudioLines } = fromFrontend('lucide-react')
-const css = fs.readFileSync(path.join(frontend, 'src/tokens.css'), 'utf8')
-function themeColor(name) {
-  const value = css.match(new RegExp('--color-' + name + ': ([^;]+);'))
-  if (!value) throw new Error('Missing theme color ' + name)
-  return value[1]
-}
+// CoreGraphics' SVG reader does not resolve the header's CSS OKLCH colors
+// or inherited currentColor. Supply explicit sRGB paint to the same Lucide paths.
 const mark = renderToStaticMarkup(React.createElement(AudioLines, {
-  x: 6.5, y: 6.5, size: 15, strokeWidth: 1.75, color: themeColor('accent')
+  size: 15, strokeWidth: 1.75, stroke: '#0067c9'
 }))
-const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="-2 -2 32 32"><circle cx="14" cy="14" r="14" fill="' + themeColor('surface') + '"/>' + mark + '</svg>'
+const paths = mark.slice(mark.indexOf('>') + 1, mark.lastIndexOf('</svg>'))
+const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="-2 -2 32 32">
+  <circle cx="14" cy="14" r="14" fill="#fdfefe" stroke="#dce2e9" stroke-width="0.6"/>
+  <g transform="translate(6.5 6.5) scale(0.625)" fill="none" stroke="#0067c9" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">${paths}</g>
+</svg>`
 const scratch = fs.mkdtempSync(path.join(tmpdir(), 'meeting-room-icon-'))
 try {
   const source = path.join(scratch, 'logo.svg')

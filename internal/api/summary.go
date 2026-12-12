@@ -85,7 +85,8 @@ func (s *Server) generateSummary(w http.ResponseWriter, r *http.Request) {
 	}
 	// The transcript is still gaining segments while recording finalizes /
 	// transcription runs; a summary generated now would miss the ending.
-	if meeting.Status == "recording" || meeting.Status == "processing" {
+	s.setLiveState(meeting)
+	if (meeting.Status == "recording" && meeting.LiveState != "interrupted") || meeting.Status == "processing" {
 		writeError(w, http.StatusConflict, "转录尚未完成(录音收尾或转录进行中),现在生成会缺失结尾内容,请稍后再试")
 		return
 	}

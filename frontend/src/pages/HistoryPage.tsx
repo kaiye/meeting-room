@@ -12,6 +12,7 @@ type SourceFilter = 'all' | 'live' | 'import'
 
 const statusBadge: Record<string, { label: string; dot: string; cls: string }> = {
   recording: { label: "录制中", dot: 'bg-danger pulse-dot', cls: 'bg-danger-soft text-danger' },
+  interrupted: { label: "录制中断", dot: 'bg-warn', cls: 'bg-warn-soft text-warn' },
   processing: { label: "处理中", dot: 'bg-warn pulse-dot', cls: 'bg-warn-soft text-warn' },
   failed: { label: "处理失败", dot: 'bg-danger', cls: 'bg-danger-soft text-danger' },
 }
@@ -174,14 +175,14 @@ export default function HistoryPage() {
                   <h2 className="mb-2.5 px-2 text-xs font-medium text-muted">{group.label}</h2>
                   <div className="space-y-2">
                     {group.items.map((m) => {
-                      const badge = statusBadge[m.status]
+                      const badge = statusBadge[m.liveState === 'interrupted' ? 'interrupted' : m.liveState === 'finalizing' ? 'processing' : m.status]
                       const d = new Date(m.createdAt)
                       const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
                       const mins = m.durationSeconds && m.durationSeconds > 0 ? Math.max(1, Math.round(m.durationSeconds / 60)) : null
                       return (
                         <div
                           key={m.id}
-                          onClick={() => navigate(m.status === 'recording' ? '/' : `/meeting/${m.id}`)}
+                          onClick={() => navigate(`/meeting/${m.id}`)}
                           className="mr-row-card group flex cursor-pointer items-center gap-4 rounded-md border border-rule-soft bg-surface-raised/65 px-4 py-3.5 hover:border-accent-border hover:bg-accent-soft/45"
                         >
                           <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-surface text-accent shadow-control transition-transform duration-200 group-hover:scale-105">

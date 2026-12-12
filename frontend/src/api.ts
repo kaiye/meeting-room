@@ -5,6 +5,7 @@ export type Meeting = {
   id: string
   title: string
   status: 'created' | 'recording' | 'processing' | 'completed' | 'failed'
+  liveState?: 'streaming' | 'finalizing' | 'interrupted'
   language?: string
   durationSeconds?: number
   source: 'live' | 'import'
