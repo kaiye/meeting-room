@@ -110,15 +110,37 @@ func (w *Worker) process(ctx context.Context, job *store.Job) {
 // meeting speaker enrollment takes effect on the very next chunk.
 type Runtime struct {
 	// Client is the batch service (import / retranscribe / tail pass).
-	Client *transcribe.Client
-	// LiveClient is the live-subtitle service; it may be a completely
-	// separate deployment (own base URL / model / key), with empty fields
-	// falling back to the batch counterparts.
-	LiveClient       *transcribe.Client
+	Client           *transcribe.Client
+	Local            bool
 	ChunkSeconds     int
 	LiveChunkSeconds int
 	// Language is the default transcription language from settings.
 	Language string
+}
+
+// ResolveTranscribe preserves existing deployments and defaults fresh installs to local ASR.
+func ResolveTranscribe(ts store.TranscribeSettings, cfg config.Config) store.TranscribeSettings {
+	if ts.Mode == "" {
+		ts.BaseURL = firstNonEmpty(ts.BaseURL, cfg.TranscribeBaseURL, ts.LiveBaseURL)
+		ts.Model = firstNonEmpty(ts.Model, cfg.TranscribeModel)
+		if ts.BaseURL == cfg.TranscribeBaseURL {
+			ts.APIKey = firstNonEmpty(ts.APIKey, cfg.TranscribeAPIKey)
+		}
+		ts.Mode = "remote"
+		if ts.BaseURL == "" {
+			ts.Mode = "local"
+			ts.Model = asr.Qwen
+		}
+	}
+	if ts.Mode == "local" {
+		ts.BaseURL = asr.LocalURL
+		ts.APIKey = ""
+		if ts.Model == "" {
+			ts.Model = asr.Qwen
+		}
+	}
+	ts.LiveBaseURL, ts.LiveModel, ts.LiveAPIKey = "", "", ""
+	return ts
 }
 
 // LoadRuntime is shared by the batch worker and the live-recording handler.
@@ -129,13 +151,24 @@ func LoadRuntime(ctx context.Context, cfg config.Config, st *store.Store, partic
 	if err != nil {
 		return nil, err
 	}
-	baseURL := firstNonEmpty(ts.BaseURL, cfg.TranscribeBaseURL)
-	model := firstNonEmpty(ts.Model, cfg.TranscribeModel)
-	apiKey := firstNonEmpty(ts.APIKey, cfg.TranscribeAPIKey)
-	if baseURL == "" {
-		return nil, fmt.Errorf("转录服务未配置:请在设置中填写服务地址")
+	return RuntimeForSettings(ctx, cfg, st, participants, ResolveTranscribe(ts, cfg))
+}
+
+func RuntimeForSettings(ctx context.Context, cfg config.Config, st *store.Store, participants []string, ts store.TranscribeSettings) (*Runtime, error) {
+
+	if ts.Mode == "local" {
+		ready := false
+		for _, m := range asr.Catalog {
+			if m.ID == ts.Model {
+				ready = m.Available(cfg.ASRDir) && asr.Installed(m)
+				break
+			}
+		}
+		if !ready {
+			return nil, fmt.Errorf("请先在设置中下载可用的本机转录模型")
+		}
 	}
-	client := transcribe.New(baseURL, model, apiKey)
+	client := transcribe.New(ts.BaseURL, ts.Model, ts.APIKey)
 	speakers, err := st.ListSpeakers(ctx)
 	if err != nil {
 		log.Printf("worker: list speakers: %v", err)
@@ -148,14 +181,7 @@ func LoadRuntime(ctx context.Context, cfg config.Config, st *store.Store, partic
 	if cs, err := st.GetContextSettings(ctx); err == nil {
 		client.Hotwords = glossaryTerms(cs.Glossary)
 	}
-	liveClient := transcribe.New(
-		firstNonEmpty(ts.LiveBaseURL, baseURL),
-		firstNonEmpty(ts.LiveModel, model),
-		firstNonEmpty(ts.LiveAPIKey, apiKey),
-	)
-	liveClient.Speakers = refsFor(pcms, liveClient.Official())
-	liveClient.Hotwords = client.Hotwords
-	rt := &Runtime{Client: client, LiveClient: liveClient, ChunkSeconds: ts.ChunkSeconds, LiveChunkSeconds: ts.LiveChunkSeconds, Language: ts.Language}
+	rt := &Runtime{Client: client, Local: ts.Mode == "local", ChunkSeconds: ts.ChunkSeconds, LiveChunkSeconds: ts.LiveChunkSeconds, Language: ts.Language}
 	if rt.ChunkSeconds <= 0 {
 		rt.ChunkSeconds = cfg.ChunkSeconds
 	}
@@ -283,7 +309,7 @@ func (w *Worker) transcribeMeeting(ctx context.Context, job *store.Job) (err err
 		return err
 	}
 
-	if w.asr != nil && w.asr.Managed() && w.asr.IsLocalURL(client.BaseURL) {
+	if rt.Local && w.asr != nil && w.asr.Managed() && w.asr.IsLocalURL(client.BaseURL) {
 		w.progress(ctx, job, 8, "正在检查/启动本地转录引擎")
 		if err := w.asr.EnsureRunning(ctx, client.BaseURL); err != nil {
 			return err
@@ -431,38 +457,46 @@ func (w *Worker) summarizeMeeting(ctx context.Context, job *store.Job) error {
 		fmt.Fprintf(&b, "[%02d:%02d] %s%s\n", s.StartMs/60000, s.StartMs/1000%60, sp, s.Text)
 	}
 
+	english := sum.PromptLanguage == "en-US" || sum.PromptLanguage == "en"
+	summarize.LocalizeTemplate(tpl, english)
+	instruction := func(zh, en string) string {
+		if english {
+			return en
+		}
+		return zh
+	}
 	prompt := tpl.Prompt
 	if meeting, err := w.st.GetMeeting(ctx, job.MeetingID); err == nil && strings.TrimSpace(meeting.Context) != "" {
-		prompt += "\n\n本场会议的背景信息(日历邀请/议程/参会人等,生成时充分利用其中的结构化信息):\n" + meeting.Context
+		prompt += instruction("\n\n本场会议的背景信息(日历邀请/议程/参会人等,生成时充分利用其中的结构化信息):\n", "\n\nMeeting context (use relevant structured information from the invitation, agenda and attendees):\n") + meeting.Context
 	}
 	// Global background was superseded by per-meeting context; only the
 	// glossary remains a global concern.
 	if cs, err := w.st.GetContextSettings(ctx); err == nil && strings.TrimSpace(cs.Glossary) != "" {
-		prompt += "\n\n专属名词表(转录中的相近词请按此表纠正):\n" + cs.Glossary
+		prompt += instruction("\n\n专属名词表(转录中的相近词请按此表纠正):\n", "\n\nGlossary (correct similar-sounding terms using these entries):\n") + cs.Glossary
 	}
 	if strings.TrimSpace(sum.CustomPrompt) != "" {
-		prompt += "\n\n用户补充的会议背景(生成时参考):\n" + sum.CustomPrompt
+		prompt += instruction("\n\n用户补充的会议背景(生成时参考):\n", "\n\nAdditional instructions from the user:\n") + sum.CustomPrompt
 	}
 	// Roster injection: participants' names come from voiceprints and are
 	// always right, but MENTIONED people's names are raw ASR output —
 	// give the LLM the roster so near-homophones normalize to canonical
 	// spellings.
 	if speakers, err := w.st.ListSpeakers(ctx); err == nil && len(speakers) > 0 {
-		prompt += "\n\n团队人员名册(转录中发音相近的人名请归一为此名册中的标准写法;确定不在名册中的人名保持原样):"
+		prompt += instruction("\n\n团队人员名册(转录中发音相近的人名请归一为此名册中的标准写法;确定不在名册中的人名保持原样):", "\n\nTeam roster (normalize similar-sounding names to the listed spellings; preserve unrelated names):")
 		for _, sp := range speakers {
 			prompt += "\n- " + sp.Name
 			if len(sp.Aliases) > 0 {
-				prompt += "(别名: " + strings.Join(sp.Aliases, " / ") + ")"
+				prompt += instruction("(别名: ", "(aliases: ") + strings.Join(sp.Aliases, " / ") + ")"
 			}
 		}
 	}
 
 	if comments, err := w.st.ListComments(ctx, job.MeetingID); err == nil && len(comments) > 0 {
-		prompt += "\n\n参会者的修订(生成时必须重点参考,这些是对转录或上一版纪要的纠正、评论与补充):"
+		prompt += instruction("\n\n参会者的修订(生成时必须重点参考,这些是对转录或上一版纪要的纠正、评论与补充):", "\n\nParticipant revisions (apply these corrections, comments and additions):")
 		for _, c := range comments {
 			author := c.Author
 			if author == "" {
-				author = "参会者"
+				author = instruction("参会者", "Participant")
 			}
 			quote := c.Quote
 			if len([]rune(quote)) > 60 {
@@ -470,13 +504,13 @@ func (w *Worker) summarizeMeeting(ctx context.Context, job *store.Job) error {
 			}
 			switch {
 			case quote == "":
-				prompt += fmt.Sprintf("\n- %s 备注: %s", author, c.Body)
+				prompt += fmt.Sprintf(instruction("\n- %s 备注: %s", "\n%s noted: %s"), author, c.Body)
 			case c.Kind == "comment":
-				prompt += fmt.Sprintf("\n- %s 评论“%s”: %s", author, quote, c.Body)
+				prompt += fmt.Sprintf(instruction("\n- %s 评论“%s”: %s", "\n%s commented on “%s”: %s"), author, quote, c.Body)
 			case c.Kind == "delete":
-				prompt += fmt.Sprintf("\n- %s 要求删除“%s”(该内容不要出现在纪要中)", author, quote)
+				prompt += fmt.Sprintf(instruction("\n- %s 要求删除“%s”(该内容不要出现在纪要中)", "\n%s requested removal of “%s”; omit it from the summary."), author, quote)
 			default: // rewrite
-				prompt += fmt.Sprintf("\n- %s 将“%s”改写为: %s", author, quote, c.Body)
+				prompt += fmt.Sprintf(instruction("\n- %s 将“%s”改写为: %s", "\n%s corrected “%s” to: %s"), author, quote, c.Body)
 			}
 		}
 	}

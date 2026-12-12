@@ -74,9 +74,7 @@ func main() {
 	if cfg.APIToken == "" {
 		log.Printf("WARNING: MEETING_ROOM_API_TOKEN is empty — API is unauthenticated (dev only)")
 	}
-	if cfg.TranscribeBaseURL == "" {
-		log.Printf("WARNING: TRANSCRIBE_BASE_URL is empty — transcription jobs will fail until configured")
-	}
+
 	log.Printf("Meeting Room listening on %s", cfg.Addr)
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatalf("server: %v", err)

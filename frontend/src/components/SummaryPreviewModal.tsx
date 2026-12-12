@@ -1,12 +1,11 @@
-// 会议纪要 QuickLook 预览弹窗：支持渲染预览与 Markdown 源码切换、复制及下载 .md 文件。
-import { Check, Code2, Copy, Download, Eye, FileCode2, X } from 'lucide-react'
+import { ui, useLanguage } from '../i18n'
+import { Check, Copy, Download, FileCode2, X } from 'lucide-react'
 import { marked } from 'marked'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { normalizeBold } from '../summaryRevisions'
-import { useSlidingIndicator } from './useSlidingIndicator'
 
 function defaultFileName(title: string): string {
-  const safe = (title || '会议纪要').trim().replace(/[\\/:*?"<>|]/g, '_')
+  const safe = (title || ui("会议纪要")).trim().replace(/[\\/:*?"<>|]/g, '_')
   return safe.toLowerCase().endsWith('.md') ? safe : `${safe}.md`
 }
 
@@ -21,15 +20,14 @@ export default function SummaryPreviewModal({
   markdown: string
   onClose: () => void
 }) {
+  useLanguage()
   const [closing, setClosing] = useState(false)
   const closeTimerRef = useRef<number | null>(null)
   const onCloseRef = useRef(onClose)
   onCloseRef.current = onClose
 
-  const [previewMode, setPreviewMode] = useState<'rendered' | 'source'>('rendered')
   const [previewCopied, setPreviewCopied] = useState(false)
 
-  const previewSlider = useSlidingIndicator(previewMode)
   const resolvedFileName = useMemo(() => defaultFileName(meetingTitle), [meetingTitle])
 
   const requestClose = useCallback(() => {
@@ -84,7 +82,7 @@ export default function SummaryPreviewModal({
       <div
         role="dialog"
         aria-modal="true"
-        aria-label={`预览 ${resolvedFileName}`}
+        aria-label={ui("预览 {0}", resolvedFileName)}
         className={`${closing ? 'mr-modal-out' : 'mr-modal-in'} relative flex h-[min(82vh,760px)] w-full max-w-3xl flex-col overflow-hidden rounded-xl bg-surface shadow-float`}
         onMouseDown={(e) => e.stopPropagation()}
       >
@@ -98,39 +96,11 @@ export default function SummaryPreviewModal({
             <div className="mr-tabular text-[11px] text-muted">{mdSizeLabel}</div>
           </div>
 
-          <div ref={previewSlider.containerRef} className="mr-seg-dock gap-0.5 text-xs" role="group" aria-label="预览模式">
-            <span
-              aria-hidden="true"
-              className="mr-seg-indicator"
-              style={{
-                width: previewSlider.indicator.w,
-                transform: `translateX(${previewSlider.indicator.x}px)`,
-                opacity: previewSlider.indicator.ready ? 1 : 0,
-              }}
-            />
-            <button
-              ref={previewSlider.registerItem('rendered')}
-              type="button"
-              onClick={() => setPreviewMode('rendered')}
-              className={`mr-seg-btn px-3 py-1 ${previewMode === 'rendered' ? 'text-accent' : 'text-muted hover:text-ink'}`}
-            >
-              <Eye size={12} /> 渲染预览
-            </button>
-            <button
-              ref={previewSlider.registerItem('source')}
-              type="button"
-              onClick={() => setPreviewMode('source')}
-              className={`mr-seg-btn px-3 py-1 ${previewMode === 'source' ? 'text-accent' : 'text-muted hover:text-ink'}`}
-            >
-              <Code2 size={12} /> 源码
-            </button>
-          </div>
-
           <button
             type="button"
             onClick={handleCopyMarkdown}
-            title="复制 Markdown 原文"
-            aria-label="复制 Markdown 原文"
+            title={ui("复制 Markdown 原文")}
+            aria-label={ui("复制 Markdown 原文")}
             className="mr-icon-btn h-8 w-8 shrink-0"
           >
             {previewCopied ? <Check size={14} className="text-success" /> : <Copy size={14} />}
@@ -139,8 +109,8 @@ export default function SummaryPreviewModal({
           <button
             type="button"
             onClick={handleDownloadMarkdown}
-            title="下载 .md 文件"
-            aria-label="下载 .md 文件"
+            title={ui("下载 .md 文件")}
+            aria-label={ui("下载 .md 文件")}
             className="mr-icon-btn h-8 w-8 shrink-0"
           >
             <Download size={14} />
@@ -149,29 +119,19 @@ export default function SummaryPreviewModal({
           <button
             type="button"
             onClick={requestClose}
-            title="关闭弹窗"
-            aria-label="关闭弹窗"
+            title={ui("关闭弹窗")}
+            aria-label={ui("关闭弹窗")}
             className="mr-icon-btn h-8 w-8 shrink-0"
           >
             <X size={15} />
           </button>
         </div>
 
-        <div className="custom-scrollbar min-h-0 flex-1 overflow-y-auto bg-surface">
-          {previewMode === 'rendered' ? (
-            <div
-              key="view-rendered"
-              className="mr-slide-right-in mr-prose prose prose-sm mx-auto px-10 py-8 prose-table:text-xs"
-              dangerouslySetInnerHTML={{ __html: renderedHtml }}
-            />
-          ) : (
-            <pre
-              key="view-source"
-              className="mr-slide-left-in whitespace-pre-wrap break-words px-8 py-6 font-mono text-xs leading-relaxed text-ink"
-            >
-              {markdown}
-            </pre>
-          )}
+        <div className="custom-scrollbar min-h-0 flex-1 overflow-y-auto bg-surface px-8">
+          <div
+            className="mr-prose prose prose-sm py-8 prose-table:text-xs"
+            dangerouslySetInnerHTML={{ __html: renderedHtml }}
+          />
         </div>
       </div>
     </div>

@@ -1,3 +1,4 @@
+import { ui, useLanguage } from '../i18n'
 // Import audio — desktop ImportAudioDialog port: select file -> title /
 // language -> upload -> live progress bar (WS job-progress) -> done.
 import { AlertCircle, CheckCircle2, FileAudio, Loader2 } from 'lucide-react'
@@ -9,7 +10,13 @@ import Modal from './Modal'
 
 type Phase = 'select' | 'uploading' | 'progress' | 'error' | 'done'
 
+function formatProgress(message: string) {
+  const segments = /^已转录 (\d+)\/(\d+) 段$/.exec(message)
+  return segments ? ui('已转录 {0}/{1} 段', segments[1], segments[2]) : ui(message)
+}
+
 export default function ImportDialog({ onClose }: { onClose: () => void }) {
+  useLanguage()
   const navigate = useNavigate()
   const { refetchMeetings } = useApp()
   const [phase, setPhase] = useState<Phase>('select')
@@ -34,7 +41,7 @@ export default function ImportDialog({ onClose }: { onClose: () => void }) {
           setPhase('done')
           refetchMeetings()
         } else if (msg.status === 'failed') {
-          setError(msg.message || '转录失败')
+          setError(msg.message || ui("转录失败"))
           setPhase('error')
         }
       }),
@@ -59,7 +66,7 @@ export default function ImportDialog({ onClose }: { onClose: () => void }) {
       const r = await api<{ meeting: { id: string } }>('/meetings/import', { method: 'POST', body: fd })
       meetingIdRef.current = r.meeting.id
       setPhase('progress')
-      setMessage('已入队,等待转录…')
+      setMessage(ui("已入队,等待转录…"))
       refetchMeetings()
     } catch (e: any) {
       setError(e.message)
@@ -72,7 +79,7 @@ export default function ImportDialog({ onClose }: { onClose: () => void }) {
   return (
     <Modal
       title={
-        phase === 'done' ? '导入完成' : phase === 'error' ? '导入失败' : phase === 'progress' ? '正在转录…' : '导入音频'
+        phase === 'done' ? ui("导入完成") : phase === 'error' ? ui("导入失败") : phase === 'progress' ? ui("正在转录…") : ui("导入音频")
       }
       onClose={() => {
         if (!uploading) onClose()
@@ -81,20 +88,16 @@ export default function ImportDialog({ onClose }: { onClose: () => void }) {
         phase === 'select' ? (
           <>
             <button type="button" onClick={onClose} className="mr-btn-secondary">
-              取消
-            </button>
+              {ui("取消")} </button>
             <button type="button" onClick={upload} disabled={!file} className="mr-btn-primary">
-              上传并转录
-            </button>
+              {ui("上传并转录")} </button>
           </>
         ) : phase === 'error' ? (
           <>
             <button type="button" onClick={onClose} className="mr-btn-secondary">
-              关闭
-            </button>
+              {ui("关闭")} </button>
             <button type="button" onClick={() => setPhase('select')} className="mr-btn-primary">
-              重试
-            </button>
+              {ui("重试")} </button>
           </>
         ) : phase === 'done' ? (
           <button
@@ -105,10 +108,9 @@ export default function ImportDialog({ onClose }: { onClose: () => void }) {
             }}
             className="mr-btn-primary"
           >
-            查看会议
-          </button>
+            {ui("查看会议")} </button>
         ) : (
-          <span className="text-xs text-muted">转录在后台进行，关闭窗口不会中断</span>
+          <span className="text-xs text-muted">{ui("转录在后台进行，关闭窗口不会中断")}</span>
         )
       }
     >
@@ -116,23 +118,23 @@ export default function ImportDialog({ onClose }: { onClose: () => void }) {
         <>
           <label className="mr-row-card flex cursor-pointer flex-col items-center gap-2 rounded-md border-2 border-dashed border-rule-strong bg-paper/60 py-8 text-ink-2 hover:border-accent hover:bg-accent-soft/45 hover:text-accent">
             <FileAudio size={28} />
-            <span className="text-sm font-medium">{file ? file.name : '点击选择音频或视频文件'}</span>
-            <span className="text-xs text-muted">支持 MP4、WAV、MP3、FLAC、OGG、M4A、WebM</span>
+            <span className="text-sm font-medium">{file ? file.name : ui("点击选择音频或视频文件")}</span>
+            <span className="text-xs text-muted">{ui("支持 MP4、WAV、MP3、FLAC、OGG、M4A、WebM")}</span>
             <input type="file" accept="audio/*,video/*" className="hidden" onChange={(e) => pick(e.target.files?.[0] ?? null)} />
           </label>
           {file && (
             <div className="mr-tab-in mt-4 space-y-3">
               <div>
-                <label className="mb-1 block text-xs font-medium text-ink-2">会议标题</label>
+                <label className="mb-1 block text-xs font-medium text-ink-2">{ui("会议标题")}</label>
                 <input value={title} onChange={(e) => setTitle(e.target.value)} className="mr-field" />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-ink-2">语言（默认跟随设置，可单次覆盖）</label>
+                <label className="mb-1 block text-xs font-medium text-ink-2">{ui("语言（默认跟随设置，可单次覆盖）")}</label>
                 <select value={language} onChange={(e) => setLanguage(e.target.value)} className="mr-field">
-                  <option value="">默认（跟随设置）</option>
-                  <option value="zh">中文</option>
-                  <option value="en">English</option>
-                  <option value="auto">自动检测</option>
+                  <option value="">{ui("默认（跟随设置）")}</option>
+                  <option value="zh">{ui("中文")}</option>
+                  <option value="en">{ui("英语")}</option>
+                  <option value="auto">{ui("自动检测")}</option>
                 </select>
               </div>
             </div>
@@ -144,7 +146,7 @@ export default function ImportDialog({ onClose }: { onClose: () => void }) {
         <div className="mr-tab-in py-2">
           <div className="mb-2 flex items-center justify-between text-sm text-ink-2">
             <span className="flex items-center gap-2">
-              <Loader2 size={14} className="animate-spin text-accent" /> {phase === 'uploading' ? '上传中…' : '转录中'}
+              <Loader2 size={14} className="animate-spin text-accent" /> {phase === 'uploading' ? ui("上传中…") : ui("转录中")}
             </span>
             <span className="mr-tabular font-medium text-accent">{progress}%</span>
           </div>
@@ -154,7 +156,7 @@ export default function ImportDialog({ onClose }: { onClose: () => void }) {
               style={{ transform: `scaleX(${Math.max(0, Math.min(100, progress)) / 100})` }}
             />
           </div>
-          {message && <p className="mt-2 text-center text-xs text-muted">{message}</p>}
+          {message && <p className="mt-2 text-center text-xs text-muted">{formatProgress(message)}</p>}
         </div>
       )}
 
@@ -167,7 +169,7 @@ export default function ImportDialog({ onClose }: { onClose: () => void }) {
       {phase === 'done' && (
         <div className="flex flex-col items-center gap-2 py-4 text-ink-2">
           <CheckCircle2 size={32} className="text-success" />
-          <p className="text-sm">转录完成，可以查看会议详情并生成总结。</p>
+          <p className="text-sm">{ui("转录完成，可以查看会议详情并生成总结。")}</p>
         </div>
       )}
     </Modal>

@@ -1,0 +1,49 @@
+package asr
+
+import (
+	"os"
+	"path/filepath"
+	"runtime"
+)
+
+const LocalURL = "http://127.0.0.1:8100/v1"
+const Qwen = "qwen3-asr-diarize"
+
+type LocalModel struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	Repository string `json:"repository"`
+	Hub        string `json:"hub"`
+	Source     string `json:"source"`
+}
+
+var Catalog = []LocalModel{
+	{Qwen, "Qwen3-ASR-1.7B", "mlx-community/Qwen3-ASR-1.7B-8bit", "huggingface", "https://huggingface.co/mlx-community/Qwen3-ASR-1.7B-8bit"},
+	{"fun-asr-nano-diarize", "Fun-ASR-Nano", "FunAudioLLM/Fun-ASR-Nano-2512", "modelscope", "https://modelscope.cn/models/FunAudioLLM/Fun-ASR-Nano-2512"},
+	{"funasr-paraformer-diarize", "Paraformer 中文", "iic/speech_seaco_paraformer_large_asr_nat-zh-cn-16k-common-vocab8404-pytorch", "modelscope", "https://modelscope.cn/models/iic/speech_seaco_paraformer_large_asr_nat-zh-cn-16k-common-vocab8404-pytorch"},
+}
+
+func (m LocalModel) Available(dir string) bool {
+	python := filepath.Join(dir, ".venv", "bin", "python")
+	if _, err := os.Stat(python); err != nil {
+		return false
+	}
+	if m.ID != Qwen {
+		return true
+	}
+	modules, _ := filepath.Glob(filepath.Join(dir, ".venv", "lib", "python*", "site-packages", "mlx_audio"))
+	return runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" && len(modules) > 0
+}
+
+func Manifest(id string) string {
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".cache", "meeting-room", "models", id+".path")
+}
+func Installed(m LocalModel) bool {
+	path, err := os.ReadFile(Manifest(m.ID))
+	if err != nil {
+		return false
+	}
+	stat, err := os.Stat(string(path))
+	return err == nil && stat.IsDir()
+}

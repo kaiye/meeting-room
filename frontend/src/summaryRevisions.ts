@@ -123,9 +123,8 @@ function locateOccurrence(plain: string, needle: string, want: number): number {
   for (let n = 0; n <= want; n++) {
     idx = plain.indexOf(needle, from)
     if (idx === -1) break
-    from = idx + 1
+    from = idx + needle.length
   }
-  if (idx === -1 && want > 0) idx = plain.indexOf(needle)
   return idx
 }
 

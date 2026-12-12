@@ -1,3 +1,4 @@
+import { ui, useLanguage } from '../i18n'
 import { X } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 
@@ -5,17 +6,22 @@ const EXIT_MS = 150
 
 export default function Modal({
   title,
+  headerAction,
+  closeLabel = ui("关闭弹窗"),
   children,
   footer,
   onClose,
   wide,
 }: {
+  headerAction?: ReactNode
+  closeLabel?: string
   title: string
   children: ReactNode
   footer?: ReactNode
   onClose: () => void
   wide?: boolean
 }) {
+  useLanguage()
   const [closing, setClosing] = useState(false)
   const timerRef = useRef<number | null>(null)
   const onCloseRef = useRef(onClose)
@@ -64,14 +70,16 @@ export default function Modal({
       >
         <div className="flex shrink-0 items-center justify-between border-b border-rule-soft px-6 py-4">
           <h2 className="font-display text-base font-semibold tracking-[-0.015em] text-ink">{title}</h2>
+          <div className="ml-auto flex items-center gap-3">{headerAction}
           <button
             type="button"
             onClick={requestClose}
-            aria-label="关闭弹窗"
+            aria-label={closeLabel}
             className="mr-icon-btn h-8 w-8"
           >
             <X size={15} />
           </button>
+          </div>
         </div>
         <div className="custom-scrollbar min-h-0 flex-1 overflow-y-auto px-6 py-5">{children}</div>
         {footer && (

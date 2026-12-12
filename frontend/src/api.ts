@@ -71,13 +71,12 @@ export type Summary = {
   updatedAt: string
 }
 
-export type Template = { id: string; name: string; description: string }
+export type Template = { builtin?: boolean; id: string; name: string; description: string }
 
 export type Speaker = {
   id: string
   name: string
   aliases: string[]
-  nameEn: string
   email: string
   displayName: string
   clipCount: number
@@ -88,6 +87,7 @@ export type Speaker = {
 
 export type Settings = {
   transcribe: {
+    mode: "local" | "remote"
     baseUrl: string
     model: string
     apiKey: string
@@ -134,6 +134,8 @@ export async function api<T = any>(path: string, opts?: RequestInit): Promise<T>
 // live-error / summary-update) ----
 
 export type ASRStatus = {
+  label?: string
+  detail?: string
   managed: boolean
   running: boolean
   starting: boolean

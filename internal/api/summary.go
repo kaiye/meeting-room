@@ -66,8 +66,9 @@ func (s *Server) deleteSummaryTemplate(w http.ResponseWriter, r *http.Request) {
 func (s *Server) generateSummary(w http.ResponseWriter, r *http.Request) {
 	id := mux.Vars(r)["id"]
 	var body struct {
-		Template     string `json:"template"`
-		CustomPrompt string `json:"customPrompt"`
+		Template       string `json:"template"`
+		PromptLanguage string `json:"promptLanguage"`
+		CustomPrompt   string `json:"customPrompt"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON body: "+err.Error())
@@ -89,7 +90,7 @@ func (s *Server) generateSummary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Queue atomically: manual requests and server-side automation may race.
-	job, err := s.st.StartSummarizeJob(r.Context(), id, body.Template, body.CustomPrompt)
+	job, err := s.st.StartSummarizeJob(r.Context(), id, body.Template, body.CustomPrompt, body.PromptLanguage)
 	if errors.Is(err, store.ErrSummaryBusy) {
 		writeError(w, http.StatusConflict, "该会议的纪要正在生成中,请等待本次完成或先点取消")
 		return

@@ -1,3 +1,4 @@
+import { ui, useLanguage } from '../i18n'
 // Member management: one row per person (Chinese name / nicknames /
 // english name / email / voiceprint), with multi-select merge for the
 // same person recognized as several entries.
@@ -6,9 +7,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api, type Speaker } from '../api'
 import Modal from '../components/Modal'
 
-type Draft = { id: string; name: string; aliases: string; nameEn: string; email: string }
+type Draft = { id: string; name: string; aliases: string; email: string }
 
 export default function MembersPage() {
+  useLanguage()
   const [members, setMembers] = useState<Speaker[]>([])
   const [search, setSearch] = useState('')
   const [selected, setSelected] = useState<Set<string>>(new Set())
@@ -51,7 +53,7 @@ export default function MembersPage() {
     const q = search.trim().toLowerCase()
     if (!q) return members
     return members.filter((m) =>
-      [m.name, m.nameEn, m.email, ...(m.aliases ?? [])].some((v) => (v ?? '').toLowerCase().includes(q)),
+      [m.name, m.email, ...(m.aliases ?? [])].some((v) => (v ?? '').toLowerCase().includes(q)),
     )
   }, [members, search])
 
@@ -72,7 +74,6 @@ export default function MembersPage() {
         body: JSON.stringify({
           name: editing.name.trim(),
           aliases: editing.aliases.split(/[,，、\s]+/).filter(Boolean),
-          nameEn: editing.nameEn.trim(),
           email: editing.email.trim(),
         }),
       })
@@ -85,7 +86,7 @@ export default function MembersPage() {
   }
 
   const remove = async (m: Speaker) => {
-    if (!confirm(`确认删除成员「${m.name}」及其声纹样本?`)) return
+    if (!confirm(ui("确认删除成员「{0}」及其声纹样本?", m.name))) return
     try {
       await api(`/speakers/${m.id}`, { method: 'DELETE' })
       setSelected((prev) => {
@@ -104,7 +105,7 @@ export default function MembersPage() {
     const withVoice = victims.filter((m) => m.sampleSeconds > 0).length
     if (
       !confirm(
-        `确认删除选中的 ${victims.length} 位成员?${withVoice > 0 ? `其中 ${withVoice} 位有声纹样本,一并删除。` : ''}`,
+        ui("确认删除选中的 {0} 位成员?{1}", victims.length, withVoice > 0 ? ui("其中 {0} 位有声纹样本,一并删除。", withVoice) : ''),
       )
     )
       return
@@ -143,21 +144,21 @@ export default function MembersPage() {
       <div className="mr-porcelain mr-page-in flex min-h-0 flex-1 flex-col overflow-hidden">
       <div className="flex flex-wrap items-center gap-3 border-b border-rule-soft px-6 py-4">
         <div className="flex items-baseline gap-2.5">
-          <h1 className="font-display text-[18px] font-semibold tracking-[-0.02em] text-ink">成员声纹</h1>
+          <h1 className="font-display text-[18px] font-semibold tracking-[-0.02em] text-ink">{ui("成员声纹")}</h1>
           <span className="mr-display-num text-[24px] leading-none text-accent">{members.length}</span>
-          <span className="text-xs text-muted">位成员</span>
+          <span className="text-xs text-muted">{ui("位成员")}</span>
         </div>
         <div className="relative ml-1 w-64">
           <Search size={14} className="pointer-events-none absolute left-3 top-2.5 text-muted" />
           <input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="搜索姓名、昵称或邮箱"
-            aria-label="搜索成员"
+            placeholder={ui("搜索姓名、昵称或邮箱")}
+            aria-label={ui("搜索成员")}
             className="mr-field py-1.5 pl-8 pr-7 text-xs"
           />
           {search && (
-            <button type="button" onClick={() => setSearch('')} aria-label="清空搜索" className="absolute right-2.5 top-2 text-muted hover:text-ink">
+            <button type="button" onClick={() => setSearch('')} aria-label={ui("清空搜索")} className="absolute right-2.5 top-2 text-muted hover:text-ink">
               <X size={13} />
             </button>
           )}
@@ -165,12 +166,11 @@ export default function MembersPage() {
         <span className="ml-auto flex items-center gap-2">
           <button
             type="button"
-            onClick={() => setEditing({ id: '', name: '', aliases: '', nameEn: '', email: '' })}
+            onClick={() => setEditing({ id: '', name: '', aliases: '', email: '' })}
             className="mr-btn-primary h-8 px-3.5 text-xs"
           >
-            <Plus size={13} /> 新建成员
-          </button>
-          {selected.size > 0 && <span className="mr-tabular text-xs text-muted">已选 {selected.size} 人</span>}
+            <Plus size={13} /> {ui("新建成员")} </button>
+          {selected.size > 0 && <span className="mr-tabular text-xs text-muted">{ui("已选")} {selected.size} {ui("人")}</span>}
           <button
             type="button"
             onClick={() => {
@@ -178,20 +178,18 @@ export default function MembersPage() {
               setMergeOpen(true)
             }}
             disabled={selected.size < 2}
-            title={selected.size < 2 ? '选中 2 位及以上成员后可合并' : '合并所选成员'}
+            title={selected.size < 2 ? ui("选中 2 位及以上成员后可合并") : ui("合并所选成员")}
             className="mr-btn-secondary h-8 px-3 text-xs"
           >
-            <Merge size={13} /> 合并
-          </button>
+            <Merge size={13} /> {ui("合并")} </button>
           <button
             type="button"
             onClick={removeSelected}
             disabled={selected.size === 0 || busy}
-            title="批量删除所选成员"
+            title={ui("批量删除所选成员")}
             className="mr-btn-secondary h-8 px-3 text-xs hover:border-danger-border hover:bg-danger-soft hover:text-danger"
           >
-            <Trash2 size={13} /> 删除
-          </button>
+            <Trash2 size={13} /> {ui("删除")} </button>
         </span>
       </div>
 
@@ -208,14 +206,13 @@ export default function MembersPage() {
                   onChange={(e) =>
                     setSelected(e.target.checked ? new Set(filtered.map((m) => m.id)) : new Set())
                   }
-                  title="全选 / 全不选"
+                  title={ui("全选 / 全不选")}
                 />
               </th>
-              <th className="px-3 py-2.5 font-medium">中文姓名</th>
-              <th className="px-3 py-2.5 font-medium">常用昵称</th>
-              <th className="px-3 py-2.5 font-medium">英文名</th>
-              <th className="px-3 py-2.5 font-medium">邮箱</th>
-              <th className="w-28 px-3 py-2.5 font-medium">声纹</th>
+              <th className="px-3 py-2.5 font-medium">{ui("姓名")}</th>
+              <th className="px-3 py-2.5 font-medium">{ui("常用昵称")}</th>
+              <th className="px-3 py-2.5 font-medium">{ui("邮箱")}</th>
+              <th className="w-28 px-3 py-2.5 font-medium">{ui("声纹")}</th>
               <th className="w-20 px-3 py-2.5"></th>
             </tr>
           </thead>
@@ -227,7 +224,6 @@ export default function MembersPage() {
                 </td>
                 <td className="px-3 py-2.5 font-medium text-ink">{m.name}</td>
                 <td className="px-3 py-2.5 text-ink-2">{(m.aliases ?? []).join(' / ') || '—'}</td>
-                <td className="px-3 py-2.5 text-ink-2">{m.nameEn || '—'}</td>
                 <td className="px-3 py-2.5 text-muted">{m.email || '—'}</td>
                 <td className="px-3 py-2.5">
                   {m.sampleSeconds > 0 ? (
@@ -235,7 +231,7 @@ export default function MembersPage() {
                       <button
                         type="button"
                         onClick={() => playSample(m)}
-                        title={playing === m.id ? '停止' : '试听声纹'}
+                        title={playing === m.id ? ui("停止") : ui("试听声纹")}
                         className="flex h-6 w-6 items-center justify-center rounded-full bg-accent text-accent-ink hover:bg-accent-hover"
                       >
                         {playing === m.id ? <Square size={9} /> : <Play size={10} className="ml-0.5" />}
@@ -243,7 +239,7 @@ export default function MembersPage() {
                       <span className="mr-tabular text-xs text-muted">{m.sampleSeconds.toFixed(1)}s</span>
                     </span>
                   ) : (
-                    <span className="text-xs text-muted/60">未录入</span>
+                    <span className="text-xs text-muted/60">{ui("未录入")}</span>
                   )}
                 </td>
                 <td className="px-3 py-2.5">
@@ -255,16 +251,15 @@ export default function MembersPage() {
                           id: m.id,
                           name: m.name,
                           aliases: (m.aliases ?? []).join(', '),
-                          nameEn: m.nameEn ?? '',
                           email: m.email ?? '',
                         })
                       }
-                      title="编辑"
+                      title={ui("编辑")}
                       className="mr-pane-btn h-7 w-7 p-0"
                     >
                       <Pencil size={13} />
                     </button>
-                    <button type="button" onClick={() => remove(m)} title="删除成员" className="mr-pane-btn h-7 w-7 p-0 hover:bg-danger-soft hover:text-danger">
+                    <button type="button" onClick={() => remove(m)} title={ui("删除成员")} className="mr-pane-btn h-7 w-7 p-0 hover:bg-danger-soft hover:text-danger">
                       <Trash2 size={13} />
                     </button>
                   </span>
@@ -275,7 +270,7 @@ export default function MembersPage() {
         </table>
         {filtered.length === 0 && (
           <p className="py-16 text-center text-sm text-muted">
-            {search ? '没有匹配的成员' : '还没有成员，可在会议转录中标注说话人或新建成员。'}
+            {search ? ui("没有匹配的成员") : ui("还没有成员，可在会议转录中标注说话人或新建成员。")}
           </p>
         )}
       </div>
@@ -283,27 +278,24 @@ export default function MembersPage() {
 
       {editing && (
         <Modal
-          title={editing.id === '' ? '新建成员' : '编辑成员'}
+          title={editing.id === '' ? ui("新建成员") : ui("编辑成员")}
           onClose={() => setEditing(null)}
           wide
           footer={
             <>
               <button type="button" onClick={() => setEditing(null)} className="mr-btn-secondary">
-                取消
-              </button>
+                {ui("取消")} </button>
               <button type="button" onClick={save} disabled={busy} className="mr-btn-primary">
-                {busy && <Loader2 size={14} className="animate-spin" />} 保存
-              </button>
+                {busy && <Loader2 size={14} className="animate-spin" />} {ui("保存")} </button>
             </>
           }
         >
           <div className="grid grid-cols-2 gap-3">
             {(
               [
-                ['name', '中文姓名（显示名）', '例如：张三'],
-                ['aliases', '常用昵称（逗号分隔）', '例如：老张, zhangsan'],
-                ['nameEn', '英文名', '例如：David'],
-                ['email', '邮箱', 'name@company.com'],
+                ['name', ui("姓名"), ui("例如：张三")],
+                ['aliases', ui("常用昵称（逗号分隔）"), ui("例如：老张, zhangsan")],
+                ['email', ui("邮箱"), 'name@company.com'],
               ] as const
             ).map(([key, label, ph]) => (
               <div key={key}>
@@ -318,28 +310,25 @@ export default function MembersPage() {
             ))}
           </div>
           <p className="mt-3 text-xs text-muted">
-            姓名、昵称、英文名、邮箱均会用于标注说话人与日历参会人自动匹配。
-          </p>
+            {ui("姓名、昵称、邮箱均会用于标注说话人与日历参会人自动匹配。")} </p>
         </Modal>
       )}
 
       {mergeOpen && (
         <Modal
-          title={`合并 ${selected.size} 位成员`}
+          title={ui("合并 {0} 位成员", selected.size)}
           onClose={() => setMergeOpen(false)}
           wide
           footer={
             <>
               <button type="button" onClick={() => setMergeOpen(false)} className="mr-btn-secondary">
-                取消
-              </button>
+                {ui("取消")} </button>
               <button type="button" onClick={doMerge} disabled={busy || !mergeTarget} className="mr-btn-primary">
-                {busy && <Loader2 size={14} className="animate-spin" />} 确认合并
-              </button>
+                {busy && <Loader2 size={14} className="animate-spin" />} {ui("确认合并")} </button>
             </>
           }
         >
-          <p className="mb-2.5 text-sm text-ink-2">选择保留的主记录（其显示名将作为合并后的姓名）：</p>
+          <p className="mb-2.5 text-sm text-ink-2">{ui("选择保留的主记录（其显示名将作为合并后的姓名）：")}</p>
           {selectedMembers.map((m) => (
             <label
               key={m.id}
@@ -348,21 +337,20 @@ export default function MembersPage() {
               <input type="radio" checked={mergeTarget === m.id} onChange={() => setMergeTarget(m.id)} />
               <span className="text-sm font-medium text-ink">{m.name}</span>
               <span className="text-xs text-muted">
-                {[(m.aliases ?? []).join('/'), m.nameEn, m.email].filter(Boolean).join('  ')}
+                {[(m.aliases ?? []).join('/'), m.email].filter(Boolean).join('  ')}
               </span>
               <span className="mr-tabular ml-auto text-xs text-muted">
-                {m.sampleSeconds > 0 ? `声纹 ${m.sampleSeconds.toFixed(1)}s` : '无声纹'}
+                {m.sampleSeconds > 0 ? ui("声纹 {0}s", m.sampleSeconds.toFixed(1)) : ui("无声纹")}
               </span>
             </label>
           ))}
           <ul className="mt-3 list-disc pl-5 text-xs leading-relaxed text-ink-2">
-            <li>其余成员的姓名、昵称、英文名、邮箱全部并入主记录的常用昵称</li>
-            <li>声纹保留所有记录中最新的一段，其余样本删除</li>
-            <li>历史转录中这些人的说话人标签统一改为主记录的姓名</li>
+            <li>{ui("其余成员的姓名、昵称、邮箱全部并入主记录的常用昵称")}</li>
+            <li>{ui("声纹保留所有记录中最新的一段，其余样本删除")}</li>
+            <li>{ui("历史转录中这些人的说话人标签统一改为主记录的姓名")}</li>
           </ul>
           <p className="mt-2 flex items-center gap-1 text-xs text-muted">
-            <Check size={12} /> 合并不可撤销，但可随时重新标注声纹。
-          </p>
+            <Check size={12} /> {ui("合并不可撤销，但可随时重新标注声纹。")} </p>
         </Modal>
       )}
     </div>

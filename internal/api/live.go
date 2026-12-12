@@ -213,14 +213,22 @@ func (s *Server) handleLive(w http.ResponseWriter, r *http.Request) {
 
 	// The window size is fixed at start; the voiceprint roster is not.
 	liveChunkSeconds := s.cfg.LiveChunkSeconds
-	if rt, err := jobs.LoadRuntime(ctx, s.cfg, s.st, nil); err == nil {
+	ts, err := s.st.GetTranscribeSettings(ctx)
+	if err != nil {
+		conn.WriteJSON(map[string]string{"type": "error", "error": err.Error()})
+		return
+	}
+	settings := jobs.ResolveTranscribe(ts, s.cfg)
+	if rt, err := jobs.RuntimeForSettings(ctx, s.cfg, s.st, nil, settings); err == nil {
 		liveChunkSeconds = rt.LiveChunkSeconds
 		// 录音开始时在后台提前按需拉起本机 ASR 引擎，等首个分块凑齐时服务已就绪。
-		go func(baseURL string) {
-			if err := s.ensureLocalASR(context.Background(), baseURL); err != nil {
-				log.Printf("live: ensure local asr: %v", err)
-			}
-		}(rt.LiveClient.BaseURL)
+		if rt.Local {
+			go func(baseURL string) {
+				if err := s.ensureLocalASR(context.Background(), baseURL); err != nil {
+					log.Printf("live: ensure local asr: %v", err)
+				}
+			}(rt.Client.BaseURL)
+		}
 	}
 
 	conn.WriteJSON(map[string]string{"type": "started", "meetingId": meeting.ID})
@@ -289,7 +297,7 @@ func (s *Server) handleLive(w http.ResponseWriter, r *http.Request) {
 					windowIdx++
 					go func() {
 						defer func() { <-rollingBusy }()
-						s.rollingTranscribe(meeting.ID, pcmPath, from, to, language, idx)
+						s.rollingTranscribe(meeting.ID, pcmPath, from, to, language, idx, &settings)
 					}()
 				default:
 				}
@@ -317,7 +325,7 @@ done:
 		rollingBusy <- struct{}{}
 		defer func() { <-rollingBusy }()
 		defer s.markLive(meeting.ID, false)
-		s.finalizeLive(meeting.ID, dir, pcmPath, rolledBytes, pcmBytes, language, tailIdx)
+		s.finalizeLive(meeting.ID, dir, pcmPath, rolledBytes, pcmBytes, language, tailIdx, &settings)
 	}()
 	conn.WriteJSON(map[string]string{"type": "stopped", "meetingId": meeting.ID})
 }
@@ -349,7 +357,7 @@ func liveCutPoint(f *os.File, rolled, total, chunkBytes, maxBytes, lookbackBytes
 // rollingTranscribe runs one pass over a byte range of the growing PCM
 // file. After retries, a failed window becomes a gap segment so the
 // transcript shows the hole instead of silently missing minutes.
-func (s *Server) rollingTranscribe(meetingID, pcmPath string, from, to int64, language string, windowIdx int) {
+func (s *Server) rollingTranscribe(meetingID, pcmPath string, from, to int64, language string, windowIdx int, settings *store.TranscribeSettings) {
 	ctx := context.Background()
 	bytesPerSec := float64(transcribe.SampleRate * transcribe.BytesPerSample)
 	offsetS := float64(from) / bytesPerSec
@@ -395,7 +403,13 @@ func (s *Server) rollingTranscribe(meetingID, pcmPath string, from, to int64, la
 	if m, err := s.st.GetMeeting(ctx, meetingID); err == nil {
 		participants = m.Participants
 	}
-	rt, err := jobs.LoadRuntime(ctx, s.cfg, s.st, participants)
+	var rt *jobs.Runtime
+	var err error
+	if settings != nil {
+		rt, err = jobs.RuntimeForSettings(ctx, s.cfg, s.st, participants, *settings)
+	} else {
+		rt, err = jobs.LoadRuntime(ctx, s.cfg, s.st, participants)
+	}
 	if err != nil {
 		fail(err)
 		return
@@ -412,7 +426,7 @@ func (s *Server) rollingTranscribe(meetingID, pcmPath string, from, to int64, la
 		return
 	}
 
-	rt.LiveClient.Debug = func(info map[string]any) {
+	rt.Client.Debug = func(info map[string]any) {
 		info["kind"] = "live"
 		info["windowIdx"] = windowIdx
 		if b, jerr := json.Marshal(info); jerr == nil {
@@ -421,13 +435,15 @@ func (s *Server) rollingTranscribe(meetingID, pcmPath string, from, to int64, la
 			}
 		}
 	}
-	if err := s.ensureLocalASR(ctx, rt.LiveClient.BaseURL); err != nil {
-		fail(err)
-		return
+	if rt.Local {
+		if err := s.ensureLocalASR(ctx, rt.Client.BaseURL); err != nil {
+			fail(err)
+			return
+		}
 	}
 	log.Printf("live: rolling pass meeting %s, %.0fs-%.0fs (%d speaker refs)",
-		meetingID, offsetS, offsetS+durS, len(rt.LiveClient.Speakers))
-	segs, err := transcribe.TranscribeWithRetry(ctx, rt.LiveClient,
+		meetingID, offsetS, offsetS+durS, len(rt.Client.Speakers))
+	segs, err := transcribe.TranscribeWithRetry(ctx, rt.Client,
 		transcribe.EncodeWAV(buf, transcribe.SampleRate), durS, language, 2)
 	if err != nil {
 		fail(err)
@@ -439,7 +455,7 @@ func (s *Server) rollingTranscribe(meetingID, pcmPath string, from, to int64, la
 // finalizeLive transcribes whatever tail the rolling passes have not
 // covered yet, persists the recording as a WAV (for playback and manual
 // retranscription), and marks the meeting completed.
-func (s *Server) finalizeLive(meetingID, dir, pcmPath string, rolledBytes, pcmBytes int64, language string, tailWindowIdx int) {
+func (s *Server) finalizeLive(meetingID, dir, pcmPath string, rolledBytes, pcmBytes int64, language string, tailWindowIdx int, settings *store.TranscribeSettings) {
 	ctx := context.Background()
 	if pcmBytes == 0 {
 		log.Printf("live: meeting %s received no audio", meetingID)
@@ -452,7 +468,7 @@ func (s *Server) finalizeLive(meetingID, dir, pcmPath string, rolledBytes, pcmBy
 		return
 	}
 	if pcmBytes > rolledBytes {
-		s.rollingTranscribe(meetingID, pcmPath, rolledBytes, pcmBytes, language, tailWindowIdx)
+		s.rollingTranscribe(meetingID, pcmPath, rolledBytes, pcmBytes, language, tailWindowIdx, settings)
 	}
 
 	durationS := float64(pcmBytes) / float64(transcribe.SampleRate*transcribe.BytesPerSample)
@@ -665,7 +681,7 @@ func (s *Server) stopStuckRecording(w http.ResponseWriter, r *http.Request) {
 	handedOff = true
 	go func() {
 		defer s.markLive(id, false)
-		s.finalizeLive(id, dir, pcmPath, rolledBytes, pcmBytes, language, tailIdx)
+		s.finalizeLive(id, dir, pcmPath, rolledBytes, pcmBytes, language, tailIdx, nil)
 	}()
 	writeJSON(w, http.StatusAccepted, map[string]any{
 		"status":              "finalizing",

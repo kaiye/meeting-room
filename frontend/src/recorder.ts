@@ -1,3 +1,4 @@
+import { ui } from './i18n'
 // 浏览器实时录音采集器：麦克风（+ 可选标签页音频）-> AudioWorklet 混音 -> 16kHz s16le 重采样 -> WebSocket 上行。
 // 作为全局单一权威状态源，通过 subscribe / useRecorder() 驱动 TopBar、RecordingView 与 MeetingDetails 实时同步，
 // 保证任意失败、断连、切页或停止都能立刻释放麦克风音轨。
@@ -191,7 +192,7 @@ export class Recorder {
     calendarUid?: string
   }): Promise<string> {
     if (this.state !== 'idle') {
-      throw new Error(this.state === 'stopping' ? '上一场录音正在收尾，请稍候…' : '已有录音正在进行中')
+      throw new Error(this.state === 'stopping' ? ui("上一场录音正在收尾，请稍候…") : ui("已有录音正在进行中"))
     }
 
     const seq = ++this.sessionSeq
@@ -213,7 +214,7 @@ export class Recorder {
       })
       acquiredStreams.push(mic)
       if (seq !== this.sessionSeq) {
-        throw new Error('录音启动已取消')
+        throw new Error(ui("录音启动已取消"))
       }
 
       if (opts.tabAudio) {
@@ -222,22 +223,22 @@ export class Recorder {
         else tab.getTracks().forEach((t) => t.stop())
       }
       if (seq !== this.sessionSeq) {
-        throw new Error('录音启动已取消')
+        throw new Error(ui("录音启动已取消"))
       }
 
       const proto = location.protocol === 'https:' ? 'wss://' : 'ws://'
       ws = new WebSocket(proto + location.host + '/api/v1/live')
       ws.binaryType = 'arraybuffer'
       await new Promise<void>((res, rej) => {
-        if (!ws) return rej(new Error('无法创建录音连接'))
-        const openTimeout = window.setTimeout(() => rej(new Error('连接录音服务器超时')), 5000)
+        if (!ws) return rej(new Error(ui("无法创建录音连接")))
+        const openTimeout = window.setTimeout(() => rej(new Error(ui("连接录音服务器超时"))), 5000)
         ws.onopen = () => {
           clearTimeout(openTimeout)
           res()
         }
         ws.onerror = () => {
           clearTimeout(openTimeout)
-          rej(new Error('无法连接服务器'))
+          rej(new Error(ui("无法连接服务器")))
         }
       })
 
@@ -254,8 +255,8 @@ export class Recorder {
       )
 
       const meetingId = await new Promise<string>((res, rej) => {
-        if (!ws) return rej(new Error('连接已关闭'))
-        const to = window.setTimeout(() => rej(new Error('服务器无响应')), 8000)
+        if (!ws) return rej(new Error(ui("连接已关闭")))
+        const to = window.setTimeout(() => rej(new Error(ui("服务器无响应"))), 8000)
         ws.onmessage = (ev) => {
           try {
             const m = JSON.parse(String(ev.data)) as { type?: string; meetingId?: string; error?: string }
@@ -264,7 +265,7 @@ export class Recorder {
               res(m.meetingId)
             } else if (m.type === 'error') {
               clearTimeout(to)
-              rej(new Error(m.error || '服务器拒绝开始录音'))
+              rej(new Error(m.error || ui("服务器拒绝开始录音")))
             }
           } catch {
             // 忽略非 JSON 消息
@@ -272,12 +273,12 @@ export class Recorder {
         }
         ws.onclose = () => {
           clearTimeout(to)
-          rej(new Error('录音连接在启动阶段断开'))
+          rej(new Error(ui("录音连接在启动阶段断开")))
         }
       })
 
       if (seq !== this.sessionSeq) {
-        throw new Error('录音启动已取消')
+        throw new Error(ui("录音启动已取消"))
       }
 
       audioCtx = new AudioContext()
@@ -347,7 +348,7 @@ export class Recorder {
         if (this.state === 'stopping') {
           this.finishSession(seq, this.meetingId || meetingId, true)
         } else if (this.state === 'recording' || this.state === 'paused') {
-          this.finishSession(seq, this.meetingId || meetingId, false, '与录音服务器的连接已断开，已自动停止并释放麦克风')
+          this.finishSession(seq, this.meetingId || meetingId, false, ui("与录音服务器的连接已断开，已自动停止并释放麦克风"))
         }
       }
 

@@ -5,12 +5,14 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
 )
 
 // TranscribeSettings selects the speech-to-text service. It may point at a
 // local/LAN OpenAI-compatible deployment (MOSS, whisper server) or at the
 // real OpenAI API (https://api.openai.com/v1) — same protocol either way.
 type TranscribeSettings struct {
+	Mode    string `json:"mode,omitempty"`
 	BaseURL string `json:"baseUrl"`
 	Model   string `json:"model"`
 	APIKey  string `json:"apiKey"`
@@ -85,6 +87,25 @@ func (s *Store) SaveContextSettings(ctx context.Context, cs ContextSettings) err
 func (s *Store) GetTranscribeSettings(ctx context.Context) (TranscribeSettings, error) {
 	var ts TranscribeSettings
 	err := s.getSettingJSON(ctx, settingTranscribe, &ts)
+	if err == nil && ts.Mode == "" && (ts.LiveBaseURL != "" || ts.LiveModel != "") {
+		var endpoint, model string
+		query := `SELECT json_extract(info,'$.url'), json_extract(info,'$.fields.model') FROM transcribe_debug
+          WHERE json_valid(info) AND json_extract(info,'$.segments') IS NOT NULL
+          AND json_extract(info,'$.error') IS NULL AND json_extract(info,'$.fields.model') IS NOT NULL ORDER BY id DESC LIMIT 1`
+		if dbErr := s.db.QueryRowContext(ctx, query).Scan(&endpoint, &model); dbErr == nil {
+			live := ts.LiveBaseURL
+			if live == "" {
+				live = ts.BaseURL
+			}
+			if strings.TrimSuffix(endpoint, "/audio/transcriptions") == strings.TrimRight(live, "/") && (model == ts.LiveModel || (ts.LiveModel == "" && model == ts.Model)) {
+				if ts.LiveAPIKey != "" || live != ts.BaseURL {
+					ts.APIKey = ts.LiveAPIKey
+				}
+				ts.BaseURL, ts.Model = live, model
+			}
+		}
+	}
+
 	return ts, err
 }
 

@@ -1,3 +1,4 @@
+import { ui, useLanguage, locale } from '../i18n'
 // Meeting workspace — three panes: transcript | comments | AI summary.
 // Select text in the transcript or summary to attach a comment; commented
 // spans get an amber underline (click for a popover), all comments collect
@@ -24,88 +25,73 @@ const DELETE_MARK = 'cursor-pointer line-through decoration-red-400 decoration-2
 const markClass = (kind: string) =>
   kind === 'comment' ? COMMENT_MARK : kind === 'delete' ? DELETE_MARK : REWRITE_MARK
 const markTitle = (kind: string) =>
-  kind === 'comment' ? '有评论,点击查看' : kind === 'delete' ? '已标记删除:复制/下载与纪要生成时会去掉' : '已按改写显示,点击查看原文'
+  kind === 'comment' ? ui("有评论,点击查看") : kind === 'delete' ? ui("已标记删除:复制/下载与纪要生成时会去掉") : ui("已按改写显示,点击查看原文")
 
-// The 0-based occurrence index of the selected quote within the container's
-// rendered text — lets identical words in different places be annotated
-// independently.
+// Selections and exports share occurrence numbers in the original summary.
+function originalText(fragment: DocumentFragment): string {
+  for (const mark of fragment.querySelectorAll<HTMLElement>('u[data-original]')) {
+    mark.textContent = mark.dataset.original!
+  }
+  return fragment.textContent ?? ''
+}
+
 function occurrenceIndex(container: HTMLElement, range: Range, quote: string): number {
-  const pre = document.createRange()
-  pre.selectNodeContents(container)
-  pre.setEnd(range.startContainer, range.startOffset)
-  const offset = pre.toString().length
-  const text = container.textContent ?? ''
-  let n = 0
-  let idx = text.indexOf(quote)
-  while (idx !== -1 && idx < offset - 1) {
-    n++
-    idx = text.indexOf(quote, idx + 1)
-  }
-  return n
-}
-
-// Wrap the anchored occurrence of one comment's quote in the rendered
-// summary. A quote confined to a single text node is wrapped exactly; one
-// spanning inline markup (bold names, links) marks its whole block instead
-// — otherwise deletions of a full bullet would show no strikethrough.
-function wrapOccurrence(el: HTMLElement, c: Comment, want: number): boolean {
-  let seen = 0
-  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
-  let node: Text | null
-  while ((node = walker.nextNode() as Text | null)) {
-    if ((node.parentElement as HTMLElement | null)?.closest('u[data-cid]')) continue
-    let from = 0
-    while (true) {
-      const i = node.data.indexOf(c.quote, from)
-      if (i < 0) break
-      if (seen === want) {
-        const range = document.createRange()
-        range.setStart(node, i)
-        range.setEnd(node, i + c.quote.length)
-        const u = document.createElement('u')
-        u.className = markClass(c.kind)
-        u.dataset.cid = c.id
-        u.title = markTitle(c.kind)
-        try {
-          range.surroundContents(u)
-          if (c.kind === 'rewrite') u.textContent = c.body
-        } catch {}
-        return true
-      }
-      seen++
-      from = i + c.quote.length
-    }
-  }
-  return false
-}
-
-// Fallback for quotes spanning inline markup: style the smallest block that
-// contains the whole quote.
-function markBlock(el: HTMLElement, c: Comment): boolean {
-  const blocks = el.querySelectorAll<HTMLElement>('li, p, h1, h2, h3, h4, h5, h6, td, blockquote')
-  let best: HTMLElement | null = null
-  for (const b of blocks) {
-    if (b.dataset.cid) continue
-    if ((b.textContent ?? '').includes(c.quote) && (!best || b.contains(best) === false)) best = b
-  }
-  if (!best) return false
-  best.dataset.cid = c.id
-  best.title = markTitle(c.kind)
-  best.className = `${best.className} ${markClass(c.kind)}`.trim()
-  return true
+  const before = document.createRange()
+  before.selectNodeContents(container)
+  before.setEnd(range.startContainer, range.startOffset)
+  return originalText(before.cloneContents()).split(quote).length - 1
 }
 
 function applySummaryMarks(el: HTMLElement, comments: Comment[]) {
+  const text = el.textContent ?? ''
+  const nodes: { node: Text; start: number; end: number }[] = []
+  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+  let offset = 0
+  while (walker.nextNode()) {
+    const node = walker.currentNode as Text
+    nodes.push({ node, start: offset, end: offset + node.length })
+    offset += node.length
+  }
+
+  // Resolve every anchor before any deletion or replacement changes the DOM.
+  const edits = []
   for (const c of comments) {
     if (c.target !== 'summary' || !c.quote) continue
-    const want = c.anchor?.startsWith('occ:') ? parseInt(c.anchor.slice(4)) || 0 : 0
-    if (wrapOccurrence(el, c, want)) continue
-    if (want > 0 && wrapOccurrence(el, c, 0)) continue
-    markBlock(el, c)
+    const want = c.anchor?.startsWith('occ:') ? Number(c.anchor.slice(4)) : 0
+    let start = -1
+    let from = 0
+    for (let i = 0; i <= want; i++) {
+      start = text.indexOf(c.quote, from)
+      if (start < 0) break
+      from = start + c.quote.length
+    }
+    if (start < 0) continue
+    const end = start + c.quote.length
+    const first = nodes.find(n => n.end > start)
+    const last = nodes.find(n => n.end >= end)
+    if (first && last) edits.push({ c, start, end, first, last })
+  }
+  let boundary = text.length
+  for (const { c, start, end, first, last } of edits.sort((a, b) => b.start - a.start)) {
+    if (end > boundary) continue
+    const range = document.createRange()
+    range.setStart(first.node, start - first.start)
+    range.setEnd(last.node, end - last.start)
+    const mark = document.createElement('u')
+    mark.className = markClass(c.kind)
+    mark.dataset.cid = c.id
+    mark.dataset.original = c.quote
+    mark.title = markTitle(c.kind)
+    const fragment = range.extractContents()
+    if (c.kind === 'rewrite') mark.textContent = c.body
+    else mark.append(fragment)
+    range.insertNode(mark)
+    boundary = start
   }
 }
 
 export default function MeetingDetails() {
+  useLanguage()
   const { id } = useParams<{ id: string }>()
   const navigate = useNavigate()
   const { refetchMeetings } = useApp()
@@ -288,7 +274,7 @@ export default function MeetingDetails() {
     try {
       await api(`/meetings/${id}/summarize`, {
         method: 'POST',
-        body: JSON.stringify({ template: selectedTpl, customPrompt }),
+        body: JSON.stringify({ template: selectedTpl, customPrompt, promptLanguage: locale() }),
       })
       // Keep the previous content readable while regenerating; the timer
       // starts from now, not from the last generation's timestamp.
@@ -352,7 +338,7 @@ export default function MeetingDetails() {
 
   const resumeRecording = async () => {
     if (recorder.state !== 'idle') {
-      setActionErr('已有录音在进行中')
+      setActionErr(ui("已有录音在进行中"))
       return
     }
     setResuming(true)
@@ -361,7 +347,7 @@ export default function MeetingDetails() {
       await recorder.start({ title: meeting?.title ?? '', language: '', tabAudio: false, resumeMeetingId: id })
       refetchMeetings()
     } catch (e: unknown) {
-      setActionErr('续录失败：' + (e instanceof Error ? e.message : String(e)))
+      setActionErr(ui("续录失败：") + (e instanceof Error ? e.message : String(e)))
     }
     setResuming(false)
   }
@@ -379,11 +365,11 @@ export default function MeetingDetails() {
         `/meetings/${id}/recording/stop`,
         { method: 'POST' },
       )
-      if (r.status === 'failed') setActionErr('这场录制没有录到音频,已标记为失败')
+      if (r.status === 'failed') setActionErr(ui("这场录制没有录到音频,已标记为失败"))
       load()
       refetchMeetings()
     } catch (e: any) {
-      setActionErr('标记停止失败:' + e.message)
+      setActionErr(ui("标记停止失败:") + e.message)
     }
     setStopping(false)
   }
@@ -462,7 +448,7 @@ export default function MeetingDetails() {
       await load()
       refetchMeetings()
     } catch (e: any) {
-      setActionErr('重命名失败:' + e.message)
+      setActionErr(ui("重命名失败:") + e.message)
     }
   }
 
@@ -481,7 +467,7 @@ export default function MeetingDetails() {
       await load()
       refetchMeetings()
     } catch (e: any) {
-      setActionErr('AI 命名失败:' + e.message)
+      setActionErr(ui("AI 命名失败:") + e.message)
     }
     setNaming(false)
   }
@@ -540,7 +526,9 @@ export default function MeetingDetails() {
       if (comments.some((c) => c.kind === 'rewrite' && c.quote === quote && c.anchor === anchor)) continue
       items.push({ key: anchor, target: 'transcript', anchor, ...ctx(s.text, idx) })
     }
-    const text = articleRef.current?.textContent ?? ''
+    const range = document.createRange()
+    if (articleRef.current) range.selectNodeContents(articleRef.current)
+    const text = originalText(range.cloneContents())
     let idx = text.indexOf(quote)
     let n = 0
     while (idx !== -1 && items.length < 30) {
@@ -558,7 +546,7 @@ export default function MeetingDetails() {
   const saveComment = async () => {
     if (!commentDraft || !commentBody.trim()) return
     if (commentDraft.kind === 'rewrite' && commentBody.trim() === commentDraft.quote) {
-      setActionErr('改写内容与原文相同')
+      setActionErr(ui("改写内容与原文相同"))
       return
     }
     try {
@@ -692,16 +680,16 @@ export default function MeetingDetails() {
         }
       }
       if (added === 0 && mergedInto === 0) {
-        setGlossDone('没有新内容(词条与误识别形式都已在词表中)')
+        setGlossDone(ui("没有新内容(词条与误识别形式都已在词表中)"))
         return
       }
       await api('/settings/context', {
         method: 'PUT',
         body: JSON.stringify({ background: s.context?.background ?? '', glossary: existingLines.join('\n') }),
       })
-      setGlossDone(`已写入：新增 ${added} 个词条，合并 ${mergedInto} 个词条的误识别形式（可在 设置 → 名词表 查看）`)
+      setGlossDone(ui("已写入：新增 {0} 个词条，合并 {1} 个词条的误识别形式（可在 设置 → 名词表 查看）", added, mergedInto))
     } catch (e: any) {
-      setGlossDone('写入失败：' + e.message)
+      setGlossDone(ui("写入失败：") + e.message)
     }
   }
 
@@ -753,7 +741,7 @@ export default function MeetingDetails() {
       return
     }
     setActionErr(
-      `有 ${unapplied.length} 条修订相互重叠或无法定位，已停止复制和下载。请先处理这些修订后重试:` +
+      ui("有 {0} 条修订相互重叠或无法定位，已停止复制和下载。请先处理这些修订后重试:", unapplied.length) +
         unapplied.map((c) => `「${c.quote.replace(/\s+/g, ' ').slice(0, 20)}」`).join('、'),
     )
   }
@@ -767,7 +755,7 @@ export default function MeetingDetails() {
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
-    a.download = `${(meeting?.title ?? '会议纪要').replace(/[\\/:*?"<>|]/g, '_')}.md`
+    a.download = `${(meeting?.title ?? ui("会议纪要")).replace(/[\\/:*?"<>|]/g, '_')}.md`
     a.click()
     URL.revokeObjectURL(url)
   }
@@ -860,7 +848,7 @@ export default function MeetingDetails() {
   // the reason on the job and emits it with the final job-progress.
   const failedJob = job && job.status === 'failed' && job.type !== 'summarize' ? job : null
   // Cancel shares the failed status (ErrCancelled); it is a user action, not a fault.
-  const transcribeCancelled = failedJob?.error === '已取消'
+  const transcribeCancelled = failedJob?.error === ui("已取消")
   const generating = summary?.status === 'generating'
   // While recording finalizes or transcription runs, the transcript is
   // still growing — generating now would miss the ending.
@@ -876,13 +864,13 @@ export default function MeetingDetails() {
   const jobTiming = (() => {
     if (!transcribing || !job?.startedAt) return null
     const elapsed = Math.max(0, nowTs - new Date(job.startedAt).getTime())
-    let text = `已用 ${fmtTs(elapsed)}`
+    let text = ui("已用 {0}", fmtTs(elapsed))
     // Chunk progress runs 10→95; extrapolate the remainder from the pace.
     const p = job.progress
     if (p > 12 && p < 95) {
       const workDone = (p - 10) / 85
       const remaining = (elapsed * (1 - workDone)) / workDone
-      text += ` · 预计还需 ${fmtTs(remaining)}`
+      text += ui(" · 预计还需 {0}", fmtTs(remaining))
     }
     return text
   })()
@@ -890,10 +878,10 @@ export default function MeetingDetails() {
   // Summary generation elapsed (StartSummary stamps updatedAt; the LLM
   // gives no progress signal, so no ETA).
   const genTiming =
-    generating && summary?.updatedAt ? `已用 ${fmtTs(Math.max(0, nowTs - new Date(summary.updatedAt).getTime()))}` : null
+    generating && summary?.updatedAt ? ui("已用 {0}", fmtTs(Math.max(0, nowTs - new Date(summary.updatedAt).getTime()))) : null
   const tplName = templates.find((t) => t.id === (summary?.template ?? selectedTpl))?.name
 
-  if (!meeting) return <div className="flex h-full items-center justify-center text-sm text-muted">加载中…</div>
+  if (!meeting) return <div className="flex h-full items-center justify-center text-sm text-muted">{ui("加载中…")}</div>
 
   const revisionGroups = new Map<string, Comment[]>()
   for (const comment of comments) {
@@ -908,18 +896,18 @@ export default function MeetingDetails() {
         <button
           type="button"
           onClick={() => navigate('/history')}
-          title="返回历史纪要"
-          aria-label="返回历史纪要"
+          title={ui("返回历史纪要")}
+          aria-label={ui("返回历史纪要")}
           className="mr-icon-btn h-8 w-8 shrink-0"
         >
           <ArrowLeft size={14} strokeWidth={1.8} className="mr-arrow-left-nudge" />
         </button>
         <span
           className="inline-flex shrink-0 items-center gap-1 rounded-full border border-rule-soft bg-paper px-2.5 py-0.5 text-[11px] font-medium text-ink-2"
-          title={meeting.source === 'live' ? '来源：实时录音' : '来源：导入音频'}
+          title={meeting.source === 'live' ? ui("来源：实时录音") : ui("来源：导入音频")}
         >
           {meeting.source === 'live' ? <Mic size={11} className="text-danger" /> : <Upload size={11} className="text-accent" />}
-          {meeting.source === 'live' ? '实时' : '导入'}
+          {meeting.source === 'live' ? ui("实时") : ui("导入")}
         </span>
         {editingTitle ? (
           <input
@@ -942,8 +930,8 @@ export default function MeetingDetails() {
             <button
               type="button"
               onClick={startEditTitle}
-              title="修改标题"
-              aria-label="修改标题"
+              title={ui("修改标题")}
+              aria-label={ui("修改标题")}
               className="mr-pane-btn h-7 w-7 shrink-0 p-0"
             >
               <Pencil size={12} />
@@ -956,8 +944,8 @@ export default function MeetingDetails() {
             setCtxText(meeting.context ?? '')
             setCtxOpen(true)
           }}
-          title={meeting.context ? '查看/编辑会议背景信息' : '添加会议背景信息（日历邀请、议程等）'}
-          aria-label="会议背景信息"
+          title={meeting.context ? ui("查看/编辑会议背景信息") : ui("添加会议背景信息（日历邀请、议程等）")}
+          aria-label={ui("会议背景信息")}
           className={`mr-pane-btn h-7 w-7 shrink-0 p-0 ${meeting.context ? 'bg-accent-soft text-accent' : ''}`}
         >
           <Info size={14} />
@@ -966,8 +954,8 @@ export default function MeetingDetails() {
           type="button"
           onClick={autoName}
           disabled={naming || segments.length === 0}
-          title="AI 根据会议内容重新命名"
-          aria-label="AI 重新命名"
+          title={ui("AI 根据会议内容重新命名")}
+          aria-label={ui("AI 重新命名")}
           className="mr-pane-btn h-7 w-7 shrink-0 p-0"
         >
           {naming ? <Loader2 size={14} className="animate-spin text-accent" /> : <Wand2 size={14} />}
@@ -975,8 +963,8 @@ export default function MeetingDetails() {
         <button
           type="button"
           onClick={openTitleDebug}
-          title="查看 AI 命名提示词与历史"
-          aria-label="命名调试记录"
+          title={ui("查看 AI 命名提示词与历史")}
+          aria-label={ui("命名调试记录")}
           className="mr-pane-btn h-7 w-7 shrink-0 p-0"
         >
           <Bug size={13} />
@@ -988,7 +976,7 @@ export default function MeetingDetails() {
             </span>
           ) : null}
           <span className="mr-tabular text-xs text-muted">
-            {new Date(meeting.createdAt).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
+            {new Date(meeting.createdAt).toLocaleString(locale(), { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
           </span>
         </div>
       </div>
@@ -999,15 +987,14 @@ export default function MeetingDetails() {
         <div className="flex items-center gap-3 rounded-md border border-warn-border bg-warn-soft px-4 py-2.5 text-sm text-warn">
           <AlertCircle size={16} className="shrink-0" />
           <span className="min-w-0 flex-1 text-ink">
-            这场会议还停在「录制中」，但本机没有在录它。标记停止会保存已录音频并补全尾段转录。
-          </span>
+            {ui("这场会议还停在「录制中」，但本机没有在录它。标记停止会保存已录音频并补全尾段转录。")} </span>
           <button
             type="button"
             onClick={stopStranded}
             disabled={stopping}
             className="mr-btn-primary h-8 px-3 text-xs"
           >
-            {stopping ? <Loader2 size={13} className="animate-spin" /> : '标记录制结束'}
+            {stopping ? <Loader2 size={13} className="animate-spin" /> : ui("标记录制结束")}
           </button>
         </div>
       )}
@@ -1016,7 +1003,7 @@ export default function MeetingDetails() {
         {/* LEFT: transcript porcelain card */}
         <div className="mr-porcelain-pane mr-page-in flex w-full min-w-0 shrink-0 flex-col overflow-hidden md:w-[33%]">
           <div className="flex items-center gap-2 border-b border-rule-soft px-4 py-3">
-            <span className="font-display text-[14px] font-semibold tracking-[-0.01em] text-ink">转录</span>
+            <span className="font-display text-[14px] font-semibold tracking-[-0.01em] text-ink">{ui("转录")}</span>
             {transcribing && (
               <span className="mr-tabular inline-flex items-center gap-1 rounded-full bg-warn-soft px-2 py-0.5 text-xs text-warn">
                 <Loader2 size={11} className="animate-spin" /> {job?.progress ?? 0}%
@@ -1026,14 +1013,14 @@ export default function MeetingDetails() {
             {failedJob && (
               <span className={`inline-flex items-center gap-1 text-xs ${transcribeCancelled ? 'text-muted' : 'text-danger'}`}>
                 {transcribeCancelled ? <Square size={11} /> : <AlertCircle size={12} />}
-                {transcribeCancelled ? '已取消' : '转录失败'}
+                {transcribeCancelled ? ui("已取消") : ui("转录失败")}
               </span>
             )}
             <span className="ml-auto flex items-center gap-0.5">
-              <button type="button" onClick={openTranscribeDebug} title="查看转录请求记录" className="mr-pane-btn h-7 w-7 p-0">
+              <button type="button" onClick={openTranscribeDebug} title={ui("查看转录请求记录")} className="mr-pane-btn h-7 w-7 p-0">
                 <Bug size={13} />
               </button>
-              <button type="button" onClick={() => copy('transcript')} title="复制转录" className="mr-pane-btn h-7 w-7 p-0">
+              <button type="button" onClick={() => copy('transcript')} title={ui("复制转录")} className="mr-pane-btn h-7 w-7 p-0">
                 {copied === 'transcript' ? <Check size={14} className="text-success" /> : <Copy size={13} />}
               </button>
               {transcribing ? (
@@ -1041,13 +1028,13 @@ export default function MeetingDetails() {
                   type="button"
                   onClick={cancelTranscribe}
                   disabled={cancelling}
-                  title="中止转录"
+                  title={ui("中止转录")}
                   className="mr-pane-btn h-7 w-7 p-0 text-danger hover:bg-danger-soft hover:text-danger"
                 >
                   {cancelling ? <Loader2 size={13} className="animate-spin" /> : <Square size={13} />}
                 </button>
               ) : (
-                <button type="button" onClick={retranscribe} title="重新转录" className="mr-pane-btn h-7 w-7 p-0">
+                <button type="button" onClick={retranscribe} title={ui("重新转录")} className="mr-pane-btn h-7 w-7 p-0">
                   <RefreshCw size={13} />
                 </button>
               )}
@@ -1056,16 +1043,15 @@ export default function MeetingDetails() {
 
           {failedJob && !transcribeCancelled && (
             <div className="border-b border-danger-border bg-danger-soft px-3.5 py-2 text-xs text-danger">
-              <p className="mb-1 font-medium">转录失败，原有转录内容保持不变</p>
-              <p className="break-words">{failedJob.error || '未知错误'}</p>
+              <p className="mb-1 font-medium">{ui("转录失败，原有转录内容保持不变")}</p>
+              <p className="break-words">{failedJob.error || ui("未知错误")}</p>
             </div>
           )}
 
           {speakers.length > 0 && (
             <div className="flex flex-wrap items-center gap-1.5 border-b border-rule-soft bg-paper/55 px-3.5 py-2">
-              <span className="text-xs text-muted" title="选中的人的声纹会随转录请求携带（本地最多 16 人）">
-                参会人
-              </span>
+              <span className="text-xs text-muted" title={ui("选中的人的声纹会随转录请求携带（本地最多 16 人）")}>
+                {ui("参会人")} </span>
               <ParticipantPicker
                 speakers={speakers}
                 selected={meeting.participants ?? []}
@@ -1083,7 +1069,7 @@ export default function MeetingDetails() {
             onMouseDown={noteUserScroll}
           >
             {segments.length === 0 && (
-              <div className="mt-10 text-center text-sm text-muted">{transcribing ? '转录进行中…' : '暂无转录内容'}</div>
+              <div className="mt-10 text-center text-sm text-muted">{transcribing ? ui("转录进行中…") : ui("暂无转录内容")}</div>
             )}
             {segments.map((s) => (
               <div
@@ -1101,7 +1087,7 @@ export default function MeetingDetails() {
                   type="button"
                   onClick={() => seekTo(s.startMs)}
                   disabled={!meeting.hasAudio && meeting.status !== 'recording'}
-                  title="播放这句的原始录音"
+                  title={ui("播放这句的原始录音")}
                   className={`mr-tabular min-w-[44px] pt-0.5 text-left text-xs transition-colors duration-150 enabled:hover:text-accent ${
                     activeSegId === s.id ? 'font-semibold text-accent' : 'text-muted'
                   }`}
@@ -1112,7 +1098,7 @@ export default function MeetingDetails() {
                   <button
                     type="button"
                     onClick={() => setLabeling(s)}
-                    title="标注说话人并登记声纹"
+                    title={ui("标注说话人并登记声纹")}
                     className="w-[52px] shrink-0 break-all pt-0.5 text-left text-xs font-semibold leading-tight hover:underline"
                     style={{ color: speakerColor(s.speaker) }}
                   >
@@ -1139,14 +1125,14 @@ export default function MeetingDetails() {
                 <span className="flex shrink-0 items-center gap-1.5 pl-1">
                   <span className={`h-2.5 w-2.5 rounded-full ${rec.state === 'stopping' ? 'bg-warn' : 'pulse-dot bg-danger'}`} />
                   <span className="text-xs font-medium text-danger">
-                    {rec.state === 'stopping' ? '保存尾段…' : rec.state === 'paused' ? '续录暂停' : '续录中'}
+                    {rec.state === 'stopping' ? ui("保存尾段…") : rec.state === 'paused' ? ui("续录暂停") : ui("续录中")}
                   </span>
                   {rec.state !== 'stopping' && (
                     <button
                       type="button"
                       onClick={() => recorder.stop()}
-                      title="停止录音"
-                      aria-label="停止录音"
+                      title={ui("停止录音")}
+                      aria-label={ui("停止录音")}
                       className="mr-pane-btn h-7 w-7 p-0 text-danger hover:bg-danger-soft"
                     >
                       <Square size={13} />
@@ -1162,9 +1148,9 @@ export default function MeetingDetails() {
                       onClick={() => {
                         const t = audioRef.current?.currentTime ?? 0
                         if (t >= 1) setTrimAt(t)
-                        else setActionErr('请先把播放器定位到要保留的结束位置（至少 1 秒）')
+                        else setActionErr(ui("请先把播放器定位到要保留的结束位置（至少 1 秒）"))
                       }}
-                      title="在当前播放位置截断后续音频与转录"
+                      title={ui("在当前播放位置截断后续音频与转录")}
                       className="mr-pane-btn h-7 w-7 shrink-0 p-0 hover:bg-danger-soft hover:text-danger"
                     >
                       <Scissors size={13} />
@@ -1174,12 +1160,11 @@ export default function MeetingDetails() {
                         type="button"
                         onClick={resumeRecording}
                         disabled={resuming}
-                        title="在录音末尾继续追加录制"
+                        title={ui("在录音末尾继续追加录制")}
                         className="mr-btn-secondary h-7 shrink-0 gap-1 px-2.5 text-xs hover:border-danger-border hover:bg-danger-soft hover:text-danger"
                       >
                         {resuming ? <Loader2 size={12} className="animate-spin" /> : <Mic size={12} />}
-                        续录
-                      </button>
+                        {ui("续录")} </button>
                     )}
                   </>
                 )
@@ -1192,14 +1177,14 @@ export default function MeetingDetails() {
         <div className="mr-porcelain-pane mr-page-in mr-stagger-2 order-last hidden w-[268px] shrink-0 flex-col overflow-hidden lg:flex xl:w-[292px]">
             <div className="flex items-center gap-1.5 border-b border-rule-soft px-4 py-3">
               <MessagesSquare size={14} className="text-accent" />
-              <span className="text-sm font-semibold text-ink">修订</span>
+              <span className="text-sm font-semibold text-ink">{ui("修订")}</span>
               {comments.length > 0 && <span className="mr-tabular text-xs text-muted">({comments.length})</span>}
-              <span className="ml-auto text-[11px] text-muted">划选文本改写或评论</span>
+              <span className="ml-auto text-[11px] text-muted">{ui("划选文本改写或评论")}</span>
               <button
                 type="button"
                 onClick={openGlossary}
                 disabled={!comments.some((c) => c.kind === 'rewrite' && c.quote && c.target !== 'general')}
-                title="把「改写」类修订一键写入专属名词表"
+                title={ui("把「改写」类修订一键写入专属名词表")}
                 className="mr-pane-btn h-7 w-7 p-0"
               >
                 <BookPlus size={13} />
@@ -1209,8 +1194,7 @@ export default function MeetingDetails() {
               {comments.length === 0 && (
                 <div className="mt-10 px-4 text-center text-xs leading-relaxed text-muted">
                   <MessageSquarePlus size={20} strokeWidth={1.6} className="mx-auto mb-2 text-rule-strong" />
-                  划选转录或纪要文本可「改写」(纠正原文)或「评论」;两者都会在生成纪要时作为上下文。
-                </div>
+                  {ui("划选转录或纪要文本可「改写」(纠正原文)或「评论」;两者都会在生成纪要时作为上下文。")} </div>
               )}
               {comments.map((c) => {
                 const members = c.revisionGroupId ? revisionGroups.get(c.revisionGroupId) : undefined
@@ -1233,29 +1217,29 @@ export default function MeetingDetails() {
                         {!expanded && members.length > 1 && <span aria-hidden className="absolute inset-x-1 bottom-1 h-[66px] rounded-md border border-warn-border bg-warn-soft/90" />}
                         <span className={`relative flex w-full items-center gap-2 rounded-md border border-warn-border bg-surface px-2.5 text-warn shadow-control transition-transform hover:-translate-y-0.5 ${expanded ? 'py-2' : 'min-h-[66px] py-2'}`}>
                           <ChevronDown size={14} className={`shrink-0 transition-transform ${expanded ? '' : '-rotate-90'}`} />
-                          <span className="font-medium">改写</span>
+                          <span className="font-medium">{ui("改写")}</span>
                           <span className="ml-auto rounded-full bg-warn-soft px-1.5 py-0.5 font-medium text-warn">×{members.length}</span>
                           {!expanded && <span className="absolute bottom-2 left-8 right-12 truncate text-[11px] text-warn">{members[0].quote} → {members[0].body}</span>}
-                          {expanded && <span className="min-w-0 flex-1 truncate text-warn">展开 {members.length} 条修订</span>}
+                          {expanded && <span className="min-w-0 flex-1 truncate text-warn">{ui("展开")} {members.length} {ui("条修订")}</span>}
                         </span>
                       </button>
                     )}
                     {(!members || expanded) && <div
                   onClick={() => locateComment(c)}
                   className={`group mb-2 rounded-md border border-rule-soft bg-surface-raised/85 px-3 py-2.5 ${c.quote ? 'cursor-pointer hover:border-accent-border' : ''}`}
-                  title={c.quote ? '点击定位到对应的内容' : undefined}
+                  title={c.quote ? ui("点击定位到对应的内容") : undefined}
                 >
                   <div className="mb-1 flex items-center gap-1.5">
                     <span
                       className={`rounded px-1 py-0.5 text-[10px] ${c.kind === 'rewrite' ? 'bg-warn-soft text-warn' : c.kind === 'comment' ? 'bg-accent-soft text-accent' : c.kind === 'delete' ? 'bg-danger-soft text-danger' : 'bg-paper text-ink-2'}`}
                     >
-                      {c.kind === 'rewrite' ? '改写' : c.kind === 'comment' ? '评论' : c.kind === 'delete' ? '删除' : '备注'}
+                      {c.kind === 'rewrite' ? ui("改写") : c.kind === 'comment' ? ui("评论") : c.kind === 'delete' ? ui("删除") : ui("备注")}
                     </span>
                     {c.quote && (
-                      <span className="rounded bg-paper px-1.5 py-0.5 text-[10px] text-muted">{c.target === 'summary' ? '纪要' : '转录'}</span>
+                      <span className="rounded bg-paper px-1.5 py-0.5 text-[10px] text-muted">{c.target === 'summary' ? ui("纪要") : ui("转录")}</span>
                     )}
-                    <span className="text-[10px] font-medium text-ink-2">{c.author || '参会者'}</span>
-                    <span className="text-[10px] text-muted">{new Date(c.createdAt).toLocaleString()}</span>
+                    <span className="text-[10px] font-medium text-ink-2">{c.author || ui("参会者")}</span>
+                    <span className="text-[10px] text-muted">{new Date(c.createdAt).toLocaleString(locale())}</span>
                     <span className="ml-auto flex gap-0.5 opacity-0 group-hover:opacity-100">
                       <button
                         onClick={(e) => {
@@ -1293,11 +1277,9 @@ export default function MeetingDetails() {
                       />
                       <div className="mt-1 flex justify-end gap-1">
                         <button onClick={() => setEditing(null)} className="rounded-full px-2.5 py-0.5 text-[11px] text-ink-2 hover:bg-paper">
-                          取消
-                        </button>
+                          {ui("取消")} </button>
                         <button onClick={() => updateComment(c.id, editing.body)} className="rounded-full bg-obsidian px-2.5 py-0.5 text-[11px] text-obsidian-ink hover:opacity-90">
-                          保存
-                        </button>
+                          {ui("保存")} </button>
                       </div>
                     </div>
                   ) : (
@@ -1318,7 +1300,7 @@ export default function MeetingDetails() {
                     addNote()
                   }
                 }}
-                placeholder="直接写备注，Enter 发送…"
+                placeholder={ui("直接写备注，Enter 发送…")}
                 rows={1}
                 className="mr-field max-h-20 min-h-[34px] flex-1 resize-none rounded-full bg-surface px-3.5 py-2 text-xs"
               />
@@ -1326,8 +1308,8 @@ export default function MeetingDetails() {
                 type="button"
                 onClick={addNote}
                 disabled={!noteInput.trim()}
-                title="添加备注"
-                aria-label="添加备注"
+                title={ui("添加备注")}
+                aria-label={ui("添加备注")}
                 className="flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-full bg-obsidian text-obsidian-ink shadow-obsidian transition-colors hover:opacity-90 disabled:opacity-35"
               >
                 <Send size={13} />
@@ -1345,7 +1327,7 @@ export default function MeetingDetails() {
                 className="mr-btn-secondary h-8 gap-1.5 px-3 text-xs"
               >
                 <FileText size={13} className="text-accent" />
-                <span>{templates.find((t) => t.id === selectedTpl)?.name ?? '模板'}</span>
+                <span>{ui(templates.find((t) => t.id === selectedTpl)?.name ?? "模板")}</span>
                 <ChevronDown size={13} className="text-muted" />
               </button>
               {tplOpen && (
@@ -1354,7 +1336,7 @@ export default function MeetingDetails() {
                     <button
                       type="button"
                       key={t.id}
-                      title={t.description}
+                      title={t.builtin ? ui(t.description) : t.description}
                       onClick={() => {
                         setSelectedTpl(t.id)
                         setTplOpen(false)
@@ -1362,8 +1344,8 @@ export default function MeetingDetails() {
                       className="flex w-full items-center justify-between px-3 py-2 text-left text-xs hover:bg-accent-soft"
                     >
                       <span>
-                        <span className="block font-medium text-ink">{t.name}</span>
-                        <span className="block text-[11px] text-muted">{t.description}</span>
+                        <span className="block font-medium text-ink">{t.builtin ? ui(t.name) : t.name}</span>
+                        <span className="block text-[11px] text-muted">{t.builtin ? ui(t.description) : t.description}</span>
                       </span>
                       {selectedTpl === t.id && <Check size={13} className="shrink-0 text-accent" />}
                     </button>
@@ -1377,27 +1359,26 @@ export default function MeetingDetails() {
                 setPromptDraft(customPrompt)
                 setPromptOpen(true)
               }}
-              title={customPrompt ? '编辑当前会议的补充提示词' : '添加当前会议的补充提示词'}
+              title={customPrompt ? ui("编辑当前会议的补充提示词") : ui("添加当前会议的补充提示词")}
               className={`mr-pane-btn h-8 w-8 p-0 ${customPrompt ? 'border-accent-border bg-accent-soft text-accent' : ''}`}
             >
               <Pencil size={14} />
             </button>
 
             <span className="ml-auto flex items-center gap-1.5">
-              <button type="button" onClick={openSummaryDebug} title="查看生成提示词与耗时" className="mr-pane-btn h-8 w-8 p-0">
+              <button type="button" onClick={openSummaryDebug} title={ui("查看生成提示词与耗时")} className="mr-pane-btn h-8 w-8 p-0">
                 <Bug size={13} />
               </button>
               {generating ? (
                 <>
                   <span className="mr-tabular flex items-center gap-1.5 rounded-full bg-accent-soft px-3 py-1 text-xs font-medium text-accent">
-                    <Loader2 size={12} className="animate-spin" /> 生成中…
-                    {genTiming && <span className="opacity-75">{genTiming}</span>}
+                    <Loader2 size={12} className="animate-spin" /> {ui("生成中…")} {genTiming && <span className="opacity-75">{genTiming}</span>}
                   </span>
                   <button
                     type="button"
                     onClick={cancelSummarize}
                     disabled={sCancelling}
-                    title="中止生成"
+                    title={ui("中止生成")}
                     className="mr-pane-btn h-8 w-8 p-0 text-danger hover:bg-danger-soft"
                   >
                     {sCancelling ? <Loader2 size={13} className="animate-spin" /> : <Square size={13} />}
@@ -1405,17 +1386,17 @@ export default function MeetingDetails() {
                 </>
               ) : summary?.status === 'completed' ? (
                 <>
-                  <button type="button" onClick={() => copy('summary')} title="复制纪要" className="mr-pane-btn h-8 w-8 p-0">
+                  <button type="button" onClick={() => copy('summary')} title={ui("复制纪要")} className="mr-pane-btn h-8 w-8 p-0">
                     {copied === 'summary' ? <Check size={14} className="text-success" /> : <Copy size={14} />}
                   </button>
-                  <button type="button" onClick={downloadSummary} title="下载纪要（.md）" className="mr-pane-btn h-8 w-8 p-0">
+                  <button type="button" onClick={downloadSummary} title={ui("下载纪要（.md）")} className="mr-pane-btn h-8 w-8 p-0">
                     <Download size={14} />
                   </button>
                   <button
                     type="button"
                     onClick={generate}
                     disabled={segments.length === 0 || transcriptSettling}
-                    title={transcriptSettling ? '转录尚未完成，现在生成会缺失结尾' : '重新生成（会带上批注与词表）'}
+                    title={transcriptSettling ? ui("转录尚未完成，现在生成会缺失结尾") : ui("重新生成（会带上批注与词表）")}
                     className="mr-pane-btn h-8 w-8 p-0"
                   >
                     <RefreshCw size={14} />
@@ -1426,10 +1407,10 @@ export default function MeetingDetails() {
                   type="button"
                   onClick={generate}
                   disabled={segments.length === 0 || transcriptSettling}
-                  title={transcriptSettling ? '转录尚未完成' : undefined}
+                  title={transcriptSettling ? ui("转录尚未完成") : undefined}
                   className="mr-btn-primary h-8 px-3.5 text-xs"
                 >
-                  <Sparkles size={13} /> {transcriptSettling ? '待转录完成' : '生成总结'}
+                  <Sparkles size={13} /> {transcriptSettling ? ui("待转录完成") : ui("生成总结")}
                 </button>
               )}
             </span>
@@ -1440,28 +1421,28 @@ export default function MeetingDetails() {
               <div className="mt-24 flex flex-col items-center gap-3 text-ink-2">
                 <Loader2 size={26} className="animate-spin text-accent" />
                 <p className="text-sm">
-                  正在生成会议纪要{tplName ? `（${tplName}）` : ''}…
+                  {ui("正在生成会议纪要")}{tplName ? `（${tplName}）` : ''}…
                   {genTiming && <span className="mr-tabular ml-1.5 text-muted">{genTiming}</span>}
                 </p>
               </div>
             )}
             {!generating && summary?.status === 'failed' && (
               <div className="mx-auto mt-6 max-w-lg rounded-md border border-danger-border bg-danger-soft px-4 py-3 text-sm text-danger">
-                总结生成失败：{summary.error}
-                {summary.content ? '（下方保留了上一次生成结果）' : ''}
+                {ui("总结生成失败：")}{summary.error}
+                {summary.content ? ui("（下方保留了上一次生成结果）") : ''}
               </div>
             )}
             {!generating && !summary && (
               <div className="mt-28 text-center text-muted">
                 <Sparkles size={28} className="mx-auto mb-3 text-accent/55" />
-                <p className="font-medium text-ink-2">还没有会议纪要</p>
-                <p className="mt-1 text-sm">选择模板后点击「生成总结」</p>
+                <p className="font-medium text-ink-2">{ui("还没有会议纪要")}</p>
+                <p className="mt-1 text-sm">{ui("选择模板后点击「生成总结」")}</p>
               </div>
             )}
             <div
               ref={articleRef}
               onClick={onSummaryClick}
-              className={`mr-prose prose prose-sm mx-auto px-10 py-8 prose-table:text-xs ${summary?.content ? '' : 'hidden'}`}
+              className={`mr-prose prose prose-sm px-8 py-8 prose-table:text-xs ${summary?.content ? '' : 'hidden'}`}
             />
           </div>
         </div>
@@ -1478,15 +1459,14 @@ export default function MeetingDetails() {
               e.preventDefault()
               const matches = findBatchMatches(sel.quote, sel.target, sel.anchor)
               setBatch(matches)
-              setBatchChecked(new Set(matches.map((m) => m.key)))
+              setBatchChecked(new Set())
               setCommentDraft({ target: sel.target, kind: 'rewrite', quote: sel.quote, anchor: sel.anchor })
               setCommentBody(sel.quote)
               setSel(null)
             }}
             className="flex items-center gap-1 px-2.5 py-1.5 hover:bg-surface/15"
           >
-            <Pencil size={12} /> 改写
-          </button>
+            <Pencil size={12} /> {ui("改写")} </button>
           <span className="my-1.5 w-px bg-surface/20" />
           <button
             onMouseDown={(e) => {
@@ -1498,8 +1478,7 @@ export default function MeetingDetails() {
             }}
             className="flex items-center gap-1 px-2.5 py-1.5 hover:bg-surface/15"
           >
-            <MessageSquarePlus size={13} /> 评论
-          </button>
+            <MessageSquarePlus size={13} /> {ui("评论")} </button>
           <span className="my-1.5 w-px bg-surface/20" />
           <button
             onMouseDown={(e) => {
@@ -1508,16 +1487,15 @@ export default function MeetingDetails() {
               setSel(null)
               api(`/meetings/${id}/comments`, {
                 method: 'POST',
-                body: JSON.stringify({ target: s.target, kind: 'delete', quote: s.quote, anchor: s.anchor, body: '删除此内容' }),
+                body: JSON.stringify({ target: s.target, kind: 'delete', quote: s.quote, anchor: s.anchor, body: ui("删除此内容") }),
               })
                 .then(async () => setComments(await api<Comment[]>(`/meetings/${id}/comments`)))
                 .catch((e: any) => setActionErr(e.message))
             }}
-            title="标记删除:页面上划掉,复制/下载与生成纪要时去掉"
+            title={ui("标记删除:页面上划掉,复制/下载与生成纪要时去掉")}
             className="flex items-center gap-1 px-2.5 py-1.5 hover:bg-surface/15"
           >
-            <Strikethrough size={13} /> 删除
-          </button>
+            <Strikethrough size={13} /> {ui("删除")} </button>
         </div>
       )}
 
@@ -1529,12 +1507,12 @@ export default function MeetingDetails() {
           className="fixed z-40 w-64 rounded-lg bg-surface p-3.5 shadow-float"
         >
           <div className="mb-1 flex items-center gap-1.5">
-            <span className="text-[11px] font-medium text-ink-2">{popover.comment.author || '参会者'}</span>
-            <span className="text-[10px] text-muted">{new Date(popover.comment.createdAt).toLocaleString()}</span>
+            <span className="text-[11px] font-medium text-ink-2">{popover.comment.author || ui("参会者")}</span>
+            <span className="text-[10px] text-muted">{new Date(popover.comment.createdAt).toLocaleString(locale())}</span>
           </div>
           {popover.comment.quote && (
             <div className={`mb-1.5 border-l-2 pl-2 text-[11px] leading-snug text-muted ${popover.comment.kind === 'comment' ? 'border-accent-border' : 'border-warn-border'}`}>
-              <span className="mr-1 rounded bg-paper px-1.5 text-[10px] text-muted">{popover.comment.kind === 'comment' ? '引用' : '原文'}</span>
+              <span className="mr-1 rounded bg-paper px-1.5 text-[10px] text-muted">{popover.comment.kind === 'comment' ? ui("引用") : ui("原文")}</span>
               {popover.comment.quote.length > 80 ? popover.comment.quote.slice(0, 80) + '…' : popover.comment.quote}
             </div>
           )}
@@ -1549,11 +1527,9 @@ export default function MeetingDetails() {
               />
               <div className="mt-1.5 flex justify-end gap-1">
                 <button onClick={() => setPopEdit(null)} className="rounded-full px-2.5 py-0.5 text-[11px] text-ink-2 hover:bg-paper">
-                  取消
-                </button>
+                  {ui("取消")} </button>
                 <button onClick={() => updateComment(popover.comment.id, popEdit)} className="rounded-full bg-obsidian px-2.5 py-0.5 text-[11px] text-obsidian-ink hover:opacity-90">
-                  保存
-                </button>
+                  {ui("保存")} </button>
               </div>
             </>
           ) : (
@@ -1561,11 +1537,9 @@ export default function MeetingDetails() {
               <div className="text-sm leading-relaxed text-ink">{popover.comment.body}</div>
               <div className="mt-2 flex items-center justify-end gap-1">
                 <button onClick={() => setPopEdit(popover.comment.body)} className="flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-muted hover:bg-paper hover:text-ink">
-                  <Pencil size={11} /> 编辑
-                </button>
+                  <Pencil size={11} /> {ui("编辑")} </button>
                 <button onClick={() => deleteComment(popover.comment)} className="flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-muted hover:bg-danger-soft hover:text-danger">
-                  <Trash2 size={11} /> 删除
-                </button>
+                  <Trash2 size={11} /> {ui("删除")} </button>
               </div>
             </>
           )}
@@ -1574,62 +1548,55 @@ export default function MeetingDetails() {
 
       {trimAt != null && (
         <Modal
-          title="截断录音"
+          title={ui("截断录音")}
           onClose={() => setTrimAt(null)}
           footer={
             <>
               <button onClick={() => setTrimAt(null)} className="rounded-md px-4 py-2 text-sm text-gray-600 hover:bg-gray-100">
-                取消
-              </button>
+                {ui("取消")} </button>
               <button
                 onClick={doTruncate}
                 disabled={trimming}
                 className="flex items-center gap-1.5 rounded-md bg-red-600 px-4 py-2 text-sm text-white hover:bg-red-700 disabled:opacity-50"
               >
-                {trimming && <Loader2 size={14} className="animate-spin" />} 确认截断
-              </button>
+                {trimming && <Loader2 size={14} className="animate-spin" />} {ui("确认截断")} </button>
             </>
           }
         >
           <p className="text-sm leading-relaxed text-gray-600">
-            将把录音在 <span className="font-semibold text-gray-900">{fmtTs(trimAt * 1000)}</span> 处截断:
-          </p>
+            {ui("将把录音在")} <span className="font-semibold text-gray-900">{fmtTs(trimAt * 1000)}</span> {ui("处截断:")} </p>
           <ul className="mt-2 list-disc pl-5 text-sm leading-relaxed text-gray-600">
             <li>
-              保留前 {fmtTs(trimAt * 1000)},删除其后约{' '}
-              {meeting.durationSeconds ? fmtTs(Math.max(0, meeting.durationSeconds - trimAt) * 1000) : '?'} 的音频
-            </li>
-            <li>删除截断点之后的所有转录段落</li>
-            <li>纪要不会自动变化,建议之后点「重新生成」</li>
+              {ui("保留前")} {fmtTs(trimAt * 1000)}{ui(",删除其后约")}{' '}
+              {meeting.durationSeconds ? fmtTs(Math.max(0, meeting.durationSeconds - trimAt) * 1000) : '?'} {ui("的音频")} </li>
+            <li>{ui("删除截断点之后的所有转录段落")}</li>
+            <li>{ui("纪要不会自动变化,建议之后点「重新生成」")}</li>
           </ul>
-          <p className="mt-2 text-xs text-gray-400">原始完整音频会在服务器上保留一份 .bak 备份,误操作可找回。</p>
+          <p className="mt-2 text-xs text-gray-400">{ui("原始完整音频会在服务器上保留一份 .bak 备份,误操作可找回。")}</p>
         </Modal>
       )}
 
       {promptOpen && (
         <Modal
-          title="补充提示词"
+          title={ui("补充提示词")}
           onClose={() => setPromptOpen(false)}
           footer={
             <>
               <button onClick={() => { setPromptDraft(''); void saveCustomPrompt('') }} className="rounded-md px-3 py-2 text-sm text-gray-500 hover:bg-gray-100">
-                清空
-              </button>
+                {ui("清空")} </button>
               <button onClick={() => setPromptOpen(false)} className="rounded-md px-3 py-2 text-sm text-gray-600 hover:bg-gray-100">
-                取消
-              </button>
+                {ui("取消")} </button>
               <button onClick={() => void saveCustomPrompt()} className="rounded-md bg-blue-600 px-4 py-2 text-sm text-white hover:bg-blue-700">
-                保存
-              </button>
+                {ui("保存")} </button>
             </>
           }
         >
-          <p className="mb-3 text-sm text-gray-500">此要求仅用于当前会议，会追加在所选纪要模板之后，并在下次生成时生效。</p>
+          <p className="mb-3 text-sm text-gray-500">{ui("此要求仅用于当前会议，会追加在所选纪要模板之后，并在下次生成时生效。")}</p>
           <textarea
             autoFocus
             value={promptDraft}
             onChange={(e) => setPromptDraft(e.target.value)}
-            placeholder="例如：请突出风险项，并在末尾列出待办负责人"
+            placeholder={ui("例如：请突出风险项，并在末尾列出待办负责人")}
             rows={6}
             className="w-full resize-y rounded-md border border-gray-200 px-3 py-2 text-sm outline-none focus:border-blue-400"
           />
@@ -1638,17 +1605,15 @@ export default function MeetingDetails() {
 
       {ctxOpen && (
         <Modal
-          title="会议背景信息"
+          title={ui("会议背景信息")}
           onClose={() => setCtxOpen(false)}
           wide
           footer={
             <>
               <button onClick={() => setCtxOpen(false)} className="rounded-md px-4 py-2 text-sm text-gray-600 hover:bg-gray-100">
-                取消
-              </button>
+                {ui("取消")} </button>
               <button onClick={saveContext} className="rounded-md bg-blue-600 px-4 py-2 text-sm text-white hover:bg-blue-700">
-                保存
-              </button>
+                {ui("保存")} </button>
             </>
           }
         >
@@ -1656,34 +1621,32 @@ export default function MeetingDetails() {
             autoFocus
             value={ctxText}
             onChange={(e) => setCtxText(e.target.value)}
-            placeholder={'可直接粘贴日历邀请、议程、参会人名单、相关链接等,例如:\nAI UI Automation Weekly Meeting\nThursday, July 30 4:00 – 5:00pm\n1. version note  2. badcase review  3. new idea proposal'}
+            placeholder={ui("可直接粘贴日历邀请、议程、参会人名单、相关链接等,例如:\nAI UI Automation Weekly Meeting\nThursday, July 30 4:00 – 5:00pm\n1. version note  2. badcase review  3. new idea proposal")}
             rows={10}
             className="w-full resize-y rounded-md border border-gray-300 px-3 py-2 text-sm leading-relaxed outline-none focus:border-blue-400"
           />
-          <p className="mt-2 text-xs text-gray-400">背景信息会在生成会议纪要和 AI 命名时作为上下文,帮助识别议程、参会人与专有名词;保存后立即生效于下一次生成。</p>
+          <p className="mt-2 text-xs text-gray-400">{ui("背景信息会在生成会议纪要和 AI 命名时作为上下文,帮助识别议程、参会人与专有名词;保存后立即生效于下一次生成。")}</p>
         </Modal>
       )}
 
       {glossOpen && (
         <Modal
-          title="批注写入专属名词表"
+          title={ui("批注写入专属名词表")}
           onClose={() => setGlossOpen(false)}
           footer={
             <>
               <button type="button" onClick={() => setGlossOpen(false)} className="mr-btn-secondary">
-                {glossDone.startsWith('已写入') ? '关闭' : '取消'}
+                {(glossDone.startsWith('已写入') || glossDone.startsWith('Added')) ? ui("关闭") : ui("取消")}
               </button>
-              {!glossDone.startsWith('已写入') && (
+              {!(glossDone.startsWith('已写入') || glossDone.startsWith('Added')) && (
                 <button type="button" onClick={saveGlossary} disabled={!glossText.trim()} className="mr-btn-primary">
-                  写入词表
-                </button>
+                  {ui("写入词表")} </button>
               )}
             </>
           }
         >
           <p className="mb-2 text-xs leading-relaxed text-gray-500">
-            以下条目根据本会议的批注生成(格式:正确词(常被误转录为:原文)),可先编辑再写入。写入后对所有会议生效:转录请求会携带词表做术语优先,生成纪要时也会按词表纠正。已在词表中的条目会自动跳过。
-          </p>
+            {ui("以下条目根据本会议的批注生成(格式:正确词(常被误转录为:原文)),可先编辑再写入。写入后对所有会议生效:转录请求会携带词表做术语优先,生成纪要时也会按词表纠正。已在词表中的条目会自动跳过。")} </p>
           <textarea
             value={glossText}
             onChange={(e) => setGlossText(e.target.value)}
@@ -1696,23 +1659,22 @@ export default function MeetingDetails() {
 
       {commentDraft && (
         <Modal
-          title={commentDraft.kind === 'rewrite' ? '改写原文' : '添加评论'}
+          title={commentDraft.kind === 'rewrite' ? ui("改写原文") : ui("添加评论")}
           onClose={() => setCommentDraft(null)}
           footer={
             <>
               <button onClick={() => setCommentDraft(null)} className="rounded-md px-4 py-2 text-sm text-gray-600 hover:bg-gray-100">
-                取消
-              </button>
+                {ui("取消")} </button>
               <button onClick={saveComment} disabled={!commentBody.trim()} className="rounded-md bg-blue-600 px-4 py-2 text-sm text-white hover:bg-blue-700 disabled:opacity-50">
                 {commentDraft.kind === 'rewrite'
-                  ? `保存改写${batchChecked.size > 0 && batch.length > 0 ? `(共 ${1 + [...batchChecked].filter((k) => batch.some((b) => b.key === k)).length} 处)` : ''}`
-                  : '保存评论'}
+                  ? ui("保存改写{0}", batchChecked.size > 0 && batch.length > 0 ? ui("(共 {0} 处)", 1 + [...batchChecked].filter((k) => batch.some((b) => b.key === k)).length) : '')
+                  : ui("保存评论")}
               </button>
             </>
           }
         >
           <div className="mb-3 rounded-md bg-gray-50 px-3 py-2 text-xs text-gray-500">
-            <span className="mr-1 rounded bg-gray-200 px-1 text-[10px] text-gray-500">原文</span>“{commentDraft.quote}”
+            <span className="mr-1 rounded bg-gray-200 px-1 text-[10px] text-gray-500">{ui("原文")}</span>“{commentDraft.quote}”
           </div>
           <textarea
             autoFocus
@@ -1720,8 +1682,8 @@ export default function MeetingDetails() {
             onChange={(e) => setCommentBody(e.target.value)}
             placeholder={
               commentDraft.kind === 'rewrite'
-                ? '直接修改成正确的内容,例如把“SPUAT”改成“SPA UT”…'
-                : '写下你的看法或补充,例如:此决定由王工负责跟进…'
+                ? ui("直接修改成正确的内容,例如把“SPUAT”改成“SPA UT”…")
+                : ui("写下你的看法或补充,例如:此决定由王工负责跟进…")
             }
             rows={3}
             className="w-full resize-none rounded-md border border-gray-300 px-3 py-2 text-sm outline-none focus:border-blue-400"
@@ -1729,14 +1691,13 @@ export default function MeetingDetails() {
           {commentDraft.kind === 'rewrite' && batch.length > 0 && (
             <div className="mt-3">
               <div className="mb-1 flex items-center text-xs font-medium text-gray-500">
-                转录/纪要中还有 {batch.length} 处相同内容,已选中一并改写(可取消)
-                <button
+                {ui("转录/纪要中还有")} {batch.length} {ui("处相同内容，可勾选一并改写")} <button
                   onClick={() =>
                     setBatchChecked((prev) => (prev.size === batch.length ? new Set() : new Set(batch.map((m) => m.key))))
                   }
                   className="ml-auto text-[11px] text-blue-500 hover:underline"
                 >
-                  {batchChecked.size === batch.length ? '全不选' : '全选'}
+                  {batchChecked.size === batch.length ? ui("全不选") : ui("全选")}
                 </button>
               </div>
               <div className="custom-scrollbar max-h-40 overflow-y-auto rounded-md border border-gray-200">
@@ -1755,7 +1716,7 @@ export default function MeetingDetails() {
                       className="mt-0.5 shrink-0"
                     />
                     <span className={`mt-0.5 shrink-0 rounded px-1 py-0.5 text-[10px] ${m.target === 'summary' ? 'bg-blue-50 text-blue-500' : 'bg-amber-50 text-warn'}`}>
-                      {m.target === 'summary' ? '纪要' : '转录'}
+                      {m.target === 'summary' ? ui("纪要") : ui("转录")}
                     </span>
                     <span className="min-w-0 leading-relaxed text-gray-600">
                       {m.before}
@@ -1769,29 +1730,27 @@ export default function MeetingDetails() {
           )}
           <p className="mt-2 text-xs text-gray-400">
             {commentDraft.kind === 'rewrite'
-              ? '改写会直接在页面上替换显示(下划线标识,浮层可看原文),生成纪要时按改写执行,并可一键沉淀到专属名词表。'
-              : '评论不改变原文显示(蓝色下划线标识),生成纪要时作为参考上下文,不会写入名词表。'}
+              ? ui("改写会直接在页面上替换显示(下划线标识,浮层可看原文),生成纪要时按改写执行,并可一键沉淀到专属名词表。")
+              : ui("评论不改变原文显示(蓝色下划线标识),生成纪要时作为参考上下文,不会写入名词表。")}
           </p>
         </Modal>
       )}
 
       {tDebugOpen && (
         <Modal
-          title="转录调试:每次请求的接口与参数"
+          title={ui("转录调试:每次请求的接口与参数")}
           onClose={() => setTDebugOpen(false)}
           wide
           footer={
             <>
               <button onClick={openTranscribeDebug} className="flex items-center gap-1.5 rounded-md border border-gray-200 px-4 py-2 text-sm text-gray-600 hover:bg-gray-50">
-                <RefreshCw size={14} /> 刷新
-              </button>
+                <RefreshCw size={14} /> {ui("刷新")} </button>
               <button onClick={() => setTDebugOpen(false)} className="rounded-md bg-gray-100 px-4 py-2 text-sm text-gray-700 hover:bg-gray-200">
-                关闭
-              </button>
+                {ui("关闭")} </button>
             </>
           }
         >
-          {tDebugList.length === 0 && <p className="py-8 text-center text-sm text-gray-400">还没有转录请求记录(本次功能上线后的转录才会记录)</p>}
+          {tDebugList.length === 0 && <p className="py-8 text-center text-sm text-gray-400">{ui("还没有转录请求记录(本次功能上线后的转录才会记录)")}</p>}
           {tDebugList.map((d) => {
             let p: any = null
             try {
@@ -1800,14 +1759,14 @@ export default function MeetingDetails() {
             if (!p) return null
             // Job-level total: prominent summary card.
             if (p.kind === 'batch-total') {
-              const cancelled = p.error === '已取消'
+              const cancelled = p.error === ui("已取消")
               return (
                 <div key={d.id} className="mb-2 rounded-sm border border-accent-border bg-accent-soft/50 px-3 py-2 text-xs">
                   <div className="flex flex-wrap items-center gap-3 font-medium text-ink">
-                    <span>转录任务{p.error ? (cancelled ? '已取消' : '失败') : '完成'}</span>
-                    <span className="mr-tabular text-accent">总耗时 {((p.elapsedMs ?? 0) / 1000).toFixed(1)}s</span>
-                    <span className="mr-tabular text-ink-2">共 {p.requests} 次请求</span>
-                    <span className="mr-tabular ml-auto font-normal text-muted">{new Date(d.createdAt).toLocaleString()}</span>
+                    <span>{ui("转录任务")}{p.error ? (cancelled ? ui("已取消") : ui("失败")) : ui("完成")}</span>
+                    <span className="mr-tabular text-accent">{ui("总耗时")} {((p.elapsedMs ?? 0) / 1000).toFixed(1)}s</span>
+                    <span className="mr-tabular text-ink-2">{ui("共")} {p.requests} {ui("次请求")}</span>
+                    <span className="mr-tabular ml-auto font-normal text-muted">{new Date(d.createdAt).toLocaleString(locale())}</span>
                   </div>
                   <p className="mt-1 flex flex-wrap gap-3 text-muted">
                     <span>{p.model}</span>
@@ -1817,12 +1776,12 @@ export default function MeetingDetails() {
                 </div>
               )
             }
-            const label = `${p.kind === 'live' ? `实时 窗口#${p.windowIdx}` : `批量 请求#${p.request}`}  ${p.error ? '失败' : `${p.segments} 段`}  ${((p.elapsedMs ?? 0) / 1000).toFixed(1)}s`
+            const label = `${p.kind === 'live' ? ui("实时 窗口#{0}", p.windowIdx) : ui("批量 请求#{0}", p.request)}  ${p.error ? ui("失败") : ui("{0} 段", p.segments)}  ${((p.elapsedMs ?? 0) / 1000).toFixed(1)}s`
             return (
               <details key={d.id} className="mb-2 rounded-md border border-gray-200">
                 <summary className="flex cursor-pointer items-center gap-2 bg-gray-50 px-3 py-1.5 text-xs text-gray-600 hover:bg-gray-100">
                   <span className="font-medium">{label}</span>
-                  <span className="ml-auto text-gray-400">{new Date(d.createdAt).toLocaleString()}</span>
+                  <span className="ml-auto text-gray-400">{new Date(d.createdAt).toLocaleString(locale())}</span>
                 </summary>
                 <pre className="custom-scrollbar max-h-48 overflow-y-auto whitespace-pre-wrap border-t border-gray-100 px-3 py-2 font-mono text-[11px] leading-relaxed text-gray-700">
                   {JSON.stringify(p, null, 2)}
@@ -1835,17 +1794,15 @@ export default function MeetingDetails() {
 
       {titleDebugOpen && (
         <Modal
-          title="AI 命名调试:提示词与历史记录"
+          title={ui("AI 命名调试:提示词与历史记录")}
           onClose={() => setTitleDebugOpen(false)}
           wide
           footer={
             <>
               <button onClick={openTitleDebug} className="flex items-center gap-1.5 rounded-md border border-gray-200 px-4 py-2 text-sm text-gray-600 hover:bg-gray-50">
-                <RefreshCw size={14} /> 刷新
-              </button>
+                <RefreshCw size={14} /> {ui("刷新")} </button>
               <button onClick={() => setTitleDebugOpen(false)} className="rounded-md bg-gray-100 px-4 py-2 text-sm text-gray-700 hover:bg-gray-200">
-                关闭
-              </button>
+                {ui("关闭")} </button>
             </>
           }
         >
@@ -1855,7 +1812,7 @@ export default function MeetingDetails() {
             } catch {
               return false
             }
-          }) && <p className="py-8 text-center text-sm text-gray-400">还没有 AI 命名记录(生成总结时自动触发,或点魔法棒手动触发)</p>}
+          }) && <p className="py-8 text-center text-sm text-gray-400">{ui("还没有 AI 命名记录(生成总结时自动触发,或点魔法棒手动触发)")}</p>}
           {sDebugList.map((d) => {
             let p: any = null
             try {
@@ -1867,23 +1824,23 @@ export default function MeetingDetails() {
               <div key={d.id} className="mb-2 rounded-md border border-gray-200">
                 <div className="flex items-center gap-2 border-b border-gray-100 bg-gray-50 px-3 py-1.5 text-xs text-gray-600">
                   <span className="font-medium">
-                    {ok ? `✅「${p.title}」` : `❌ 失败:${p.error ?? ''}`} ·{' '}
-                    {p.source === 'context' ? '背景提取' : p.source === 'summary' ? '基于纪要' : '基于转录'} · {p.model} ·{' '}
+                    {ok ? `✅「${p.title}」` : ui("❌ 失败:{0}", p.error ?? '')} ·{' '}
+                    {p.source === 'context' ? ui("背景提取") : p.source === 'summary' ? ui("基于纪要") : ui("基于转录")} · {p.model} ·{' '}
                     {((p.elapsedMs ?? 0) / 1000).toFixed(1)}s ·{' '}
-                    {p.force ? '手动触发' : '自动'}
-                    {ok && p.applied === false ? '(未应用:标题已被手动修改)' : ''}
+                    {p.force ? ui("手动触发") : ui("自动")}
+                    {ok && p.applied === false ? ui("(未应用:标题已被手动修改)") : ''}
                   </span>
-                  <span className="ml-auto text-gray-400">{new Date(d.createdAt).toLocaleString()}</span>
+                  <span className="ml-auto text-gray-400">{new Date(d.createdAt).toLocaleString(locale())}</span>
                 </div>
                 <div className="px-3 py-2 text-xs">
                   <details className="mb-1" open={false}>
-                    <summary className="cursor-pointer text-gray-500 hover:text-gray-700">系统提示词</summary>
+                    <summary className="cursor-pointer text-gray-500 hover:text-gray-700">{ui("系统提示词")}</summary>
                     <pre className="custom-scrollbar mt-1 max-h-[24vh] overflow-y-auto whitespace-pre-wrap rounded bg-gray-50 p-2 font-mono text-[11px] leading-relaxed text-gray-700">
                       {p.prompt}
                     </pre>
                   </details>
                   <details>
-                    <summary className="cursor-pointer text-gray-500 hover:text-gray-700">用户消息(会议背景 + 转录节选,{(p.input ?? '').length} 字)</summary>
+                    <summary className="cursor-pointer text-gray-500 hover:text-gray-700">{ui("用户消息(会议背景 + 转录节选,")}{(p.input ?? '').length} {ui("字)")}</summary>
                     <pre className="custom-scrollbar mt-1 max-h-[24vh] overflow-y-auto whitespace-pre-wrap rounded bg-gray-50 p-2 font-mono text-[11px] leading-relaxed text-gray-700">
                       {p.input}
                     </pre>
@@ -1897,21 +1854,19 @@ export default function MeetingDetails() {
 
       {debugOpen && (
         <Modal
-          title="纪要调试:每次生成的提示词、参数与耗时"
+          title={ui("纪要调试:每次生成的提示词、参数与耗时")}
           onClose={() => setDebugOpen(false)}
           wide
           footer={
             <>
               <button onClick={openSummaryDebug} className="flex items-center gap-1.5 rounded-md border border-gray-200 px-4 py-2 text-sm text-gray-600 hover:bg-gray-50">
-                <RefreshCw size={14} /> 刷新
-              </button>
+                <RefreshCw size={14} /> {ui("刷新")} </button>
               <button onClick={() => setDebugOpen(false)} className="rounded-md bg-gray-100 px-4 py-2 text-sm text-gray-700 hover:bg-gray-200">
-                关闭
-              </button>
+                {ui("关闭")} </button>
             </>
           }
         >
-          {sDebugList.length === 0 && <p className="py-8 text-center text-sm text-gray-400">还没有生成记录(本次功能上线后的生成才会记录)</p>}
+          {sDebugList.length === 0 && <p className="py-8 text-center text-sm text-gray-400">{ui("还没有生成记录(本次功能上线后的生成才会记录)")}</p>}
           {sDebugList.map((d) => {
             let p: any = null
             try {
@@ -1919,33 +1874,33 @@ export default function MeetingDetails() {
             } catch {}
             if (!p || p.kind === 'autoname') return null
             const ok = p.status === 'completed'
-            const cancelled = p.error === '已取消'
+            const cancelled = p.error === ui("已取消")
             return (
               <div key={d.id} className="mb-2 rounded-md border border-gray-200">
                 <div className="flex flex-wrap items-center gap-3 border-b border-rule-soft bg-paper px-3 py-1.5 text-xs text-ink-2">
                   <span className="font-medium text-ink">{p.templateName ?? p.template}</span>
                   <span>{p.model}</span>
                   <span className={ok ? 'text-success' : cancelled ? 'text-muted' : 'text-danger'}>
-                    {ok ? '成功' : cancelled ? '已取消' : '失败'}
+                    {ok ? ui("成功") : cancelled ? ui("已取消") : ui("失败")}
                   </span>
                   <span className="mr-tabular">{((p.elapsedMs ?? 0) / 1000).toFixed(1)}s</span>
-                  <span className="mr-tabular ml-auto text-muted">{new Date(d.createdAt).toLocaleString()}</span>
+                  <span className="mr-tabular ml-auto text-muted">{new Date(d.createdAt).toLocaleString(locale())}</span>
                 </div>
                 <div className="px-3 py-2 text-xs">
-                  {p.error && !cancelled && <p className="mb-1.5 text-danger">错误：{p.error}</p>}
+                  {p.error && !cancelled && <p className="mb-1.5 text-danger">{ui("错误：")}{p.error}</p>}
                   <p className="mb-1.5 flex flex-wrap gap-3 text-muted">
-                    <span>服务 {p.baseUrl}</span>
-                    <span className="mr-tabular">提示词 {p.promptChars} 字</span>
-                    <span className="mr-tabular">转录输入 {p.inputChars} 字</span>
+                    <span>{ui("服务")} {p.baseUrl}</span>
+                    <span className="mr-tabular">{ui("提示词")} {p.promptChars} {ui("字")}</span>
+                    <span className="mr-tabular">{ui("转录输入")} {p.inputChars} {ui("字")}</span>
                   </p>
                   <details className="mb-1">
-                    <summary className="cursor-pointer text-gray-500 hover:text-gray-700">系统提示词(模板 + 背景 + 词表 + 修订)</summary>
+                    <summary className="cursor-pointer text-gray-500 hover:text-gray-700">{ui("系统提示词(模板 + 背景 + 词表 + 修订)")}</summary>
                     <pre className="custom-scrollbar mt-1 max-h-[32vh] overflow-y-auto whitespace-pre-wrap rounded bg-gray-50 p-2 font-mono text-[11px] leading-relaxed text-gray-700">
                       {p.prompt}
                     </pre>
                   </details>
                   <details>
-                    <summary className="cursor-pointer text-gray-500 hover:text-gray-700">用户消息(完整转录)</summary>
+                    <summary className="cursor-pointer text-gray-500 hover:text-gray-700">{ui("用户消息(完整转录)")}</summary>
                     <pre className="custom-scrollbar mt-1 max-h-[24vh] overflow-y-auto whitespace-pre-wrap rounded bg-gray-50 p-2 font-mono text-[11px] leading-relaxed text-gray-700">
                       {p.input}
                     </pre>

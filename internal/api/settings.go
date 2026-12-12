@@ -8,7 +8,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kaiye/meeting-room/internal/asr"
 	"github.com/kaiye/meeting-room/internal/calendar"
+	"github.com/kaiye/meeting-room/internal/jobs"
 	"github.com/kaiye/meeting-room/internal/store"
 	"github.com/kaiye/meeting-room/internal/transcribe"
 )
@@ -95,6 +97,23 @@ func (s *Server) putTranscribeSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid JSON body: "+err.Error())
 		return
 	}
+	ts = jobs.ResolveTranscribe(ts, s.cfg)
+	if ts.Mode == "local" {
+		ready := false
+		for _, m := range asr.Catalog {
+			if m.ID == ts.Model {
+				ready = m.Available(s.cfg.ASRDir) && asr.Installed(m)
+				break
+			}
+		}
+		if !ready {
+			writeError(w, 400, "请先下载所选本机模型")
+			return
+		}
+	} else if ts.Mode != "remote" || strings.TrimSpace(ts.BaseURL) == "" || strings.TrimSpace(ts.Model) == "" {
+		writeError(w, 400, "请填写服务地址和模型")
+		return
+	}
 	if err := s.st.SaveTranscribeSettings(r.Context(), ts); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -126,7 +145,7 @@ func (s *Server) testTranscribe(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if ts.BaseURL == "" {
+	if r.ContentLength == 0 {
 		stored, err := s.st.GetTranscribeSettings(r.Context())
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
@@ -197,15 +216,7 @@ func (s *Server) listRemoteModels(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) effectiveTranscribe(ts store.TranscribeSettings) store.TranscribeSettings {
-	if ts.BaseURL == "" {
-		ts.BaseURL = s.cfg.TranscribeBaseURL
-	}
-	if ts.Model == "" {
-		ts.Model = s.cfg.TranscribeModel
-	}
-	if ts.APIKey == "" {
-		ts.APIKey = s.cfg.TranscribeAPIKey
-	}
+	ts = jobs.ResolveTranscribe(ts, s.cfg)
 	if ts.ChunkSeconds <= 0 {
 		ts.ChunkSeconds = s.cfg.ChunkSeconds
 	}
@@ -215,6 +226,6 @@ func (s *Server) effectiveTranscribe(ts store.TranscribeSettings) store.Transcri
 	if ts.Language == "" {
 		ts.Language = "zh"
 	}
-	// LiveModel intentionally has no default: empty = follow Model.
+
 	return ts
 }

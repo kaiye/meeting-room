@@ -59,8 +59,8 @@ func FromEnv() Config {
 		TranscribeBaseURL: os.Getenv("TRANSCRIBE_BASE_URL"),
 		TranscribeModel:   getenv("TRANSCRIBE_MODEL", "gpt-4o-transcribe-diarize"),
 		TranscribeAPIKey:  os.Getenv("TRANSCRIBE_API_KEY"),
-		ChunkSeconds:      getenvInt("TRANSCRIBE_CHUNK_SECONDS", 600),
-		LiveChunkSeconds:  getenvInt("LIVE_CHUNK_SECONDS", 300),
+		ChunkSeconds:      getenvInt("TRANSCRIBE_CHUNK_SECONDS", 60),
+		LiveChunkSeconds:  getenvInt("LIVE_CHUNK_SECONDS", 15),
 		ASRDir:            getenv("MEETING_ROOM_ASR_DIR", "./asr-service"),
 		ASRIdleMinutes:    getenvIntAllowZero("MEETING_ROOM_ASR_IDLE_MINUTES", 15),
 	}

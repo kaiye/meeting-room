@@ -192,6 +192,7 @@ func (m *Manager) Stop(ctx context.Context) (Status, error) {
 
 	cmd := exec.CommandContext(stopCtx, "bash", "./stop.sh")
 	cmd.Dir = m.dir
+	cmd.Env = append(os.Environ(), fmt.Sprintf("PORT=%d", m.port))
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		msg := strings.TrimSpace(string(out))
@@ -224,7 +225,7 @@ func (m *Manager) Stop(ctx context.Context) (Status, error) {
 		// 常规 SIGTERM 未能在 3 秒内退出（例如模型正在推理阻塞信号），强制 SIGKILL 兜底。
 		log.Printf("asr: pid=%d still alive after stop.sh, forcing SIGKILL", pid)
 		killCtx, killCancel := context.WithTimeout(ctx, 3*time.Second)
-		_ = exec.CommandContext(killCtx, "pkill", "-9", "-f", "funasr_openai_server.py").Run()
+		_ = exec.CommandContext(killCtx, "kill", "-9", strconv.Itoa(pid)).Run()
 		killCancel()
 		if remain := waitExit(2 * time.Second); remain != 0 {
 			msg := fmt.Sprintf("转录进程 (pid=%d) 无法终止", remain)
@@ -339,11 +340,7 @@ func (m *Manager) processInfo(ctx context.Context) (int, int) {
 	defer cancel()
 	out, err := exec.CommandContext(pctx, "pgrep", "-f", fmt.Sprintf("funasr_openai_server.py.*--port %d", m.port)).Output()
 	if err != nil {
-		// 回退匹配默认端口启动（命令行未显式写 --port 的情况）
-		out, err = exec.CommandContext(pctx, "pgrep", "-f", "funasr_openai_server.py").Output()
-		if err != nil {
-			return 0, 0
-		}
+		return 0, 0
 	}
 	fields := strings.Fields(string(out))
 	if len(fields) == 0 {

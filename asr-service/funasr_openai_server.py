@@ -63,6 +63,11 @@ MIN_SUB_SECONDS = 1.0    # shorter clips give unstable CAM++ embeddings
 SAME_SPEAKER_THRES = 0.45  # measured: same speaker ~0.65-0.75, different ~0.14-0.26
 SAMPLE_RATE = 16000
 DEFAULT_QWEN3_MODEL = "mlx-community/Qwen3-ASR-1.7B-8bit"
+def installed_model(model_id: str, fallback: str) -> str:
+    manifest = Path.home() / ".cache" / "meeting-room" / "models" / (model_id + ".path")
+    return manifest.read_text().strip() if manifest.is_file() else fallback
+
+
 _QWEN3_LANG_MAP = {
     "zh": "Chinese",
     "zh-cn": "Chinese",
@@ -273,7 +278,7 @@ class Engine:
 
             print("[paraformer] loading (first request)...", flush=True)
             self._asr = AutoModel(
-                model="paraformer-zh",
+                model=installed_model("funasr-paraformer-diarize", "paraformer-zh"),
                 vad_model="fsmn-vad",
                 punc_model="ct-punc",
                 spk_model="cam++",
@@ -297,7 +302,7 @@ class Engine:
             # and FunASR skips the external punctuation model whenever the ASR
             # result already carries them — loading it would cost ~700MB unused.
             self._nano = AutoModel(
-                model="FunAudioLLM/Fun-ASR-Nano-2512",
+                model=installed_model("fun-asr-nano-diarize", "FunAudioLLM/Fun-ASR-Nano-2512"),
                 vad_model="fsmn-vad",
                 spk_model="cam++",
                 vad_kwargs=self._vad_kwargs,
@@ -332,7 +337,7 @@ class Engine:
                 )
             from mlx_audio.stt import load as mlx_stt_load
 
-            target = _resolve_local_hf_snapshot(self.qwen3_model_id)
+            target = _resolve_local_hf_snapshot(installed_model("qwen3-asr-diarize", self.qwen3_model_id))
             print(f"[qwen3] loading {self.qwen3_model_id} from {target}...", flush=True)
             self._qwen3 = mlx_stt_load(target)
             print("[qwen3] ready", flush=True)

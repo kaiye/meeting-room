@@ -1,3 +1,4 @@
+import { ui, useLanguage } from './i18n'
 import { Component, createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { HashRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { api, ensureWS, onWSMessage, type Meeting } from './api'
@@ -22,7 +23,7 @@ const Ctx = createContext<AppCtx | null>(null)
 
 export const useApp = (): AppCtx => {
   const value = useContext(Ctx)
-  if (!value) throw new Error('useApp 必须在 App 上下文内使用')
+  if (!value) throw new Error(ui("useApp 必须在 App 上下文内使用"))
   return value
 }
 
@@ -39,7 +40,7 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryS
   }
 
   componentDidCatch(error: Error) {
-    console.error('Meeting Room 渲染异常:', error)
+    console.error(ui("Meeting Room 渲染异常:"), error)
   }
 
   render() {
@@ -48,9 +49,9 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryS
     return (
       <div className="flex flex-1 items-center justify-center p-6">
         <div className="mr-porcelain max-w-md space-y-4 p-6">
-          <h2 className="font-display text-base font-semibold text-ink">页面渲染出现异常</h2>
+          <h2 className="font-display text-base font-semibold text-ink">{ui("页面渲染出现异常")}</h2>
           <p className="rounded-md bg-danger-soft px-3.5 py-2.5 text-xs leading-relaxed text-danger">
-            {this.state.error.message || '未知错误'}
+            {this.state.error.message || ui("未知错误")}
           </p>
           <div className="flex flex-wrap items-center justify-end gap-2">
             {active && (
@@ -62,8 +63,7 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryS
                 }}
                 className="mr-btn-danger"
               >
-                强制停止录音并释放麦克风
-              </button>
+                {ui("强制停止录音并释放麦克风")} </button>
             )}
             <button
               type="button"
@@ -73,8 +73,7 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryS
               }}
               className="mr-btn-primary"
             >
-              返回工作台
-            </button>
+              {ui("返回工作台")} </button>
           </div>
         </div>
       </div>
@@ -103,6 +102,7 @@ function RecorderRouteSync({ refetchMeetings }: { refetchMeetings: () => Promise
 }
 
 export default function App() {
+  useLanguage()
   const [meetings, setMeetings] = useState<Meeting[]>([])
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [importOpen, setImportOpen] = useState(false)
@@ -194,7 +194,7 @@ export default function App() {
         {importOpen && <ImportDialog onClose={() => setImportOpen(false)} />}
         {endPrompt && (
           <Modal
-            title="会议似乎已经结束了"
+            title={ui("会议似乎已经结束了")}
             onClose={() => {
               snoozeTsRef.current = Date.now()
               setEndPrompt(false)
@@ -209,8 +209,7 @@ export default function App() {
                   }}
                   className="mr-btn-secondary"
                 >
-                  继续录音
-                </button>
+                  {ui("继续录音")} </button>
                 <button
                   type="button"
                   onClick={() => {
@@ -219,17 +218,14 @@ export default function App() {
                   }}
                   className="mr-btn-danger"
                 >
-                  结束录音
-                </button>
+                  {ui("结束录音")} </button>
               </>
             }
           >
             <p className="text-sm leading-relaxed text-ink-2">
-              最近几分钟没有检测到有效发言。如果会议已经结束，请手动停止；
-              <span className="mr-tabular font-semibold text-danger"> {endCountdown} 秒</span>
-              内未操作将自动结束并保存。
-            </p>
-            <p className="mt-2 text-xs text-muted">点击继续录音后 10 分钟内不会再提醒。</p>
+              {ui("最近几分钟没有检测到有效发言。如果会议已经结束，请手动停止；")} <span className="mr-tabular font-semibold text-danger"> {endCountdown} {ui("秒")}</span>
+              {ui("内未操作将自动结束并保存。")} </p>
+            <p className="mt-2 text-xs text-muted">{ui("点击继续录音后 10 分钟内不会再提醒。")}</p>
           </Modal>
         )}
       </HashRouter>

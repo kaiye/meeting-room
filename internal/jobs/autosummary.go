@@ -67,7 +67,7 @@ func MaybeAutoSummarize(ctx context.Context, st *store.Store, hub *ws.Hub, meeti
 			break
 		}
 	}
-	job, err := st.StartSummarizeJob(ctx, meetingID, template, "")
+	job, err := st.StartSummarizeJob(ctx, meetingID, template, "", "")
 	if err != nil {
 		// ErrSummaryBusy means something else got there first: nothing to do.
 		if !errors.Is(err, store.ErrSummaryBusy) {

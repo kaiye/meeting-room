@@ -2,12 +2,43 @@ package api
 
 import (
 	"context"
+	"github.com/kaiye/meeting-room/internal/transcribe"
 	"net/http"
+	"time"
 
 	"github.com/kaiye/meeting-room/internal/asr"
 )
 
 func (s *Server) getASRStatus(w http.ResponseWriter, r *http.Request) {
+	ts, err := s.st.GetTranscribeSettings(r.Context())
+	if err != nil {
+		writeError(w, 500, err.Error())
+		return
+	}
+	ts = s.effectiveTranscribe(ts)
+	if ts.Mode == "remote" {
+		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+		defer cancel()
+		err := transcribe.New(ts.BaseURL, ts.Model, ts.APIKey).Healthy(ctx)
+		label := "远程服务可达"
+		detail := ts.Model + " · " + ts.BaseURL
+		if err != nil {
+			label = "远程服务不可达"
+			detail += " · " + err.Error()
+		}
+		writeJSON(w, 200, map[string]any{"label": label, "detail": detail})
+		return
+	}
+	for _, m := range asr.Catalog {
+		if m.ID == ts.Model && (!m.Available(s.cfg.ASRDir) || !asr.Installed(m)) {
+			label := m.Name + " · 待下载"
+			if !m.Available(s.cfg.ASRDir) {
+				label = m.Name + " · 运行环境不可用"
+			}
+			writeJSON(w, 200, map[string]any{"label": label, "detail": "请在设置中管理本机模型"})
+			return
+		}
+	}
 	if s.asr == nil {
 		writeJSON(w, http.StatusOK, asr.Status{Managed: false})
 		return

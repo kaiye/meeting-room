@@ -203,8 +203,8 @@ func (s *Server) updateSpeaker(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Name    string   `json:"name"`
 		Aliases []string `json:"aliases"`
-		NameEn  string   `json:"nameEn"`
-		Email   string   `json:"email"`
+
+		Email string `json:"email"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || strings.TrimSpace(body.Name) == "" {
 		writeError(w, http.StatusBadRequest, "name is required")
@@ -217,7 +217,7 @@ func (s *Server) updateSpeaker(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err := s.st.UpdateSpeaker(r.Context(), mux.Vars(r)["id"], strings.TrimSpace(body.Name), aliases,
-		strings.TrimSpace(body.NameEn), strings.TrimSpace(body.Email)); err != nil {
+		strings.TrimSpace(body.Email)); err != nil {
 		writeStoreError(w, err)
 		return
 	}
@@ -230,8 +230,8 @@ func (s *Server) createMember(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Name    string   `json:"name"`
 		Aliases []string `json:"aliases"`
-		NameEn  string   `json:"nameEn"`
-		Email   string   `json:"email"`
+
+		Email string `json:"email"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || strings.TrimSpace(body.Name) == "" {
 		writeError(w, http.StatusBadRequest, "中文姓名不能为空")
@@ -258,7 +258,7 @@ func (s *Server) createMember(w http.ResponseWriter, r *http.Request) {
 			aliases = append(aliases, a)
 		}
 	}
-	if err := s.st.UpdateSpeaker(r.Context(), sp.ID, name, aliases, strings.TrimSpace(body.NameEn), email); err != nil {
+	if err := s.st.UpdateSpeaker(r.Context(), sp.ID, name, aliases, email); err != nil {
 		writeStoreError(w, err)
 		return
 	}

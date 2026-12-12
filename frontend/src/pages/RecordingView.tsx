@@ -1,3 +1,4 @@
+import { ui, useLanguage } from '../i18n'
 // Ciel 自解释会议工作台：左侧今日行程白瓷浮卡 + 右侧随会议生命周期自动切换的三态主卡（会议归档卡 / 待录日程卡 / 即时会议卡）。
 import {
   ArrowUpRight,
@@ -41,6 +42,7 @@ function extractSummaryPreview(md?: string): string {
 }
 
 export default function RecordingView() {
+  const language = useLanguage()
   const navigate = useNavigate()
   const { meetings, refetchMeetings } = useApp()
   const rec = useRecorder()
@@ -104,7 +106,7 @@ export default function RecordingView() {
     (ev: CalendarEvent): string[] => {
       const names: string[] = []
       for (const sp of speakers) {
-        const keys = [sp.name, sp.displayName, sp.nameEn, sp.email, ...(sp.aliases ?? [])]
+        const keys = [sp.name, sp.displayName, sp.email, ...(sp.aliases ?? [])]
           .filter(Boolean)
           .map((k) => k.toLowerCase())
         const hit = ev.attendees.some((a) => {
@@ -276,7 +278,7 @@ export default function RecordingView() {
           })
         }
         if (msg.type === 'live-error' && activeId && msg.meetingId === activeId) {
-          setError('转录出错(录音继续,可稍后重转): ' + (msg.error ?? ''))
+          setError(ui("转录出错(录音继续,可稍后重转): ") + (msg.error ?? ''))
         }
       }),
     [],
@@ -292,21 +294,21 @@ export default function RecordingView() {
       const parts: string[] = []
       if (ev) {
         parts.push(ev.title)
-        if (!ev.allDay) parts.push(`时间: ${fmtHM(ev.startMs)} – ${fmtHM(ev.endMs)}`)
-        if (ev.location) parts.push(`地点: ${ev.location}`)
+        if (!ev.allDay) parts.push(ui("时间: {0} – {1}", fmtHM(ev.startMs), fmtHM(ev.endMs)))
+        if (ev.location) parts.push(ui("地点: {0}", ev.location))
         if (ev.attendees.length > 0) {
           const displayAttendees = ev.attendees.map((a) => {
             const email = (a.email || '').toLowerCase()
             const name = (a.name || '').toLowerCase()
             const hit = speakers.find((sp) => {
-              const keys = [sp.name, sp.displayName, sp.nameEn, sp.email, ...(sp.aliases ?? [])]
+              const keys = [sp.name, sp.displayName, sp.email, ...(sp.aliases ?? [])]
                 .filter(Boolean)
                 .map((k) => k.toLowerCase())
               return keys.some((k) => (email && k === email) || (name && k === name))
             })
             return hit ? hit.name : a.name || a.email
           })
-          parts.push(`参会人: ${displayAttendees.join('、')}`)
+          parts.push(ui("参会人: {0}", displayAttendees.join('、')))
         }
       }
       const trimmedNotes = notes.trim()
@@ -329,7 +331,7 @@ export default function RecordingView() {
         const title =
           ov?.title ||
           activeEvent?.title ||
-          `会议 ${p(now.getMonth() + 1)}-${p(now.getDate())} ${p(now.getHours())}:${p(now.getMinutes())}`
+          ui("会议 {0}-{1} {2}:{3}", p(now.getMonth() + 1), p(now.getDate()), p(now.getHours()), p(now.getMinutes()))
         const valid = new Set(speakers.map((s) => s.name))
         const fullContext = ov?.context ?? buildFullContext(activeEvent, meetingNotes)
         const id = await recorder.start({
@@ -397,12 +399,12 @@ export default function RecordingView() {
 
   const todayHeader = useMemo(() => {
     const now = new Date()
-    const wk = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][now.getDay()]
+    const wk = [ui("周日"), ui("周一"), ui("周二"), ui("周三"), ui("周四"), ui("周五"), ui("周六")][now.getDay()]
     return {
       md: `${now.getMonth() + 1}/${now.getDate()}`,
       wk,
     }
-  }, [])
+  }, [language])
 
   const eventDurationMin = useMemo(() => {
     if (!activeEvent || activeEvent.allDay) return null
@@ -440,25 +442,22 @@ export default function RecordingView() {
       {phase === 'stopping' ? (
         <span className="flex items-center gap-2 px-2 text-sm text-ink-2">
           <Loader2 size={15} className="animate-spin text-accent" />
-          正在保存并补全最后一段转录…
-        </span>
+          {ui("正在保存并补全最后一段转录…")} </span>
       ) : phase === 'starting' ? (
         <div className="flex items-center gap-3 px-1">
           <span className="flex items-center gap-2 text-sm text-ink-2">
             <Loader2 size={15} className="animate-spin text-accent" />
-            正在请求麦克风并连接服务…
-          </span>
+            {ui("正在请求麦克风并连接服务…")} </span>
           <button type="button" onClick={stop} className="mr-btn-secondary h-9 px-3.5 text-xs">
-            取消
-          </button>
+            {ui("取消")} </button>
         </div>
       ) : (
         <>
           <button
             type="button"
             onClick={() => (phase === 'paused' ? void recorder.resume() : void recorder.pause())}
-            title={phase === 'paused' ? '继续录音' : '暂停录音'}
-            aria-label={phase === 'paused' ? '继续录音' : '暂停录音'}
+            title={phase === 'paused' ? ui("继续录音") : ui("暂停录音")}
+            aria-label={phase === 'paused' ? ui("继续录音") : ui("暂停录音")}
             className="mr-icon-btn h-10 w-10"
           >
             {phase === 'paused' ? <Play size={16} /> : <Pause size={16} />}
@@ -477,8 +476,7 @@ export default function RecordingView() {
           <span className="mr-display-num min-w-[68px] text-center text-xl text-ink">{fmtTs(elapsed)}</span>
           <button type="button" onClick={stop} className="mr-btn-primary h-10 px-5">
             <Square size={12} fill="currentColor" />
-            结束并生成纪要
-          </button>
+            {ui("结束并生成纪要")} </button>
         </>
       )}
     </div>
@@ -493,15 +491,15 @@ export default function RecordingView() {
             <div className="flex items-center justify-between px-5 pb-3 pt-5">
               <div className="flex items-baseline gap-2.5">
                 <span className="mr-display-num text-[28px] leading-none text-ink">{todayHeader.md}</span>
-                <span className="text-xs font-medium text-muted">今日日程</span>
+                <span className="text-xs font-medium text-muted">{ui("今日日程")}</span>
                 <span className="text-xs text-muted">{todayHeader.wk}</span>
               </div>
               <button
                 type="button"
                 onClick={() => loadCalendar(true)}
                 disabled={calLoading}
-                title="刷新今日日历"
-                aria-label="刷新今日日历"
+                title={ui("刷新今日日历")}
+                aria-label={ui("刷新今日日历")}
                 className="mr-icon-btn h-8 w-8"
               >
                 <RefreshCw size={13} strokeWidth={1.75} className={calLoading ? 'animate-spin' : 'mr-refresh-nudge'} />
@@ -511,7 +509,7 @@ export default function RecordingView() {
             <div className="custom-scrollbar flex-1 space-y-2 overflow-y-auto px-3.5 pb-4">
               {calendar?.error && (
                 <div className="rounded-md bg-warn-soft px-3.5 py-2.5 text-xs text-warn">
-                  日历读取失败：{calendar.error}
+                  {ui("日历读取失败：")}{calendar.error}
                 </div>
               )}
 
@@ -538,7 +536,7 @@ export default function RecordingView() {
                         <div className="flex items-center gap-2">
                           {ongoing && <span className="h-2 w-2 rounded-full bg-success-dot pulse-dot" />}
                           <span className={`mr-tabular text-xs font-medium ${isSelected || ongoing ? 'text-accent' : 'text-muted'}`}>
-                            {ev.allDay ? '全天' : `${fmtHM(ev.startMs)} – ${fmtHM(ev.endMs)}`}
+                            {ev.allDay ? ui("全天") : `${fmtHM(ev.startMs)} – ${fmtHM(ev.endMs)}`}
                           </span>
                         </div>
                         {m && (
@@ -551,7 +549,7 @@ export default function RecordingView() {
                       <div className="mt-1.5 truncate text-[13.5px] font-medium text-ink">{ev.title}</div>
                       {(ev.attendees.length > 0 || ev.location) && (
                         <div className="mt-1.5 flex items-center gap-2.5 text-[11px] text-muted">
-                          {ev.attendees.length > 0 && <span className="shrink-0">{ev.attendees.length} 人</span>}
+                          {ev.attendees.length > 0 && <span className="shrink-0">{ev.attendees.length} {ui("人")}</span>}
                           {ev.location && <span className="truncate">{ev.location}</span>}
                         </div>
                       )}
@@ -590,7 +588,7 @@ export default function RecordingView() {
               {calendar && timeline.length === 0 && !calendar.error && (
                 <div className="flex flex-col items-center gap-2 py-12 text-center text-xs text-muted">
                   <CalendarDays size={20} strokeWidth={1.5} className="text-rule-strong" />
-                  <span>{calendar.configured ? '今日暂无日程安排' : '未配置日历订阅'}</span>
+                  <span>{calendar.configured ? ui("今日暂无日程安排") : ui("未配置日历订阅")}</span>
                 </div>
               )}
             </div>
@@ -598,8 +596,7 @@ export default function RecordingView() {
             <div className="border-t border-rule-soft p-3.5">
               <button type="button" onClick={resetToBlank} className="mr-btn-secondary w-full text-xs">
                 <Plus size={14} strokeWidth={1.75} />
-                新建空白会议
-              </button>
+                {ui("新建空白会议")} </button>
             </div>
           </aside>
 
@@ -614,10 +611,10 @@ export default function RecordingView() {
                 <div>
                   <div className="flex items-center justify-between gap-3">
                     <div className="flex items-center gap-2.5">
-                      <span className="text-xs font-medium text-muted">会议归档</span>
+                      <span className="text-xs font-medium text-muted">{ui("会议归档")}</span>
                       <span className="inline-flex items-center gap-1.5 rounded-full bg-success-soft px-2.5 py-0.5 text-[11px] font-medium text-success">
                         <span className="h-1.5 w-1.5 rounded-full bg-success-dot" />
-                        {archivedMeeting.status === 'processing' ? '转录处理中' : '已完成录制'}
+                        {archivedMeeting.status === 'processing' ? ui("转录处理中") : ui("已完成录制")}
                       </span>
                     </div>
                     {activeEvent?.location && (
@@ -633,13 +630,13 @@ export default function RecordingView() {
                           ? fmtHM(activeEvent.startMs)
                           : fmtHM(new Date(archivedMeeting.createdAt).getTime())}
                       </div>
-                      <div className="mt-2 truncate text-xs font-medium text-ink-2">开始时刻</div>
+                      <div className="mt-2 truncate text-xs font-medium text-ink-2">{ui("开始时刻")}</div>
                     </div>
 
                     <div className="flex flex-col items-center">
                       <span className="mr-tabular mb-1.5 inline-flex items-center gap-1.5 rounded-full bg-obsidian px-3 py-1 text-[11px] font-medium text-obsidian-ink shadow-obsidian">
                         <FileText size={11} strokeWidth={1.8} />
-                        {archivedDurationMin ? `已录制 ${archivedDurationMin} 分钟` : '已保存录音'}
+                        {archivedDurationMin ? ui("已录制 {0} 分钟", archivedDurationMin) : ui("已保存录音")}
                       </span>
                       <svg viewBox="0 0 240 52" className="h-[52px] w-full overflow-visible" aria-hidden="true">
                         <defs>
@@ -675,7 +672,7 @@ export default function RecordingView() {
                           ? fmtHM(activeEvent.endMs)
                           : fmtHM(new Date(archivedMeeting.createdAt).getTime() + (archivedMeeting.durationSeconds ?? 0) * 1000)}
                       </div>
-                      <div className="mt-2 truncate text-xs font-medium text-muted">结束时刻</div>
+                      <div className="mt-2 truncate text-xs font-medium text-muted">{ui("结束时刻")}</div>
                     </div>
                   </div>
                 </div>
@@ -685,8 +682,8 @@ export default function RecordingView() {
                   {archivedParticipants.length > 0 && (
                     <div className="space-y-2">
                       <div className="flex items-center justify-between">
-                        <span className="text-xs font-medium text-muted">本场参会声纹</span>
-                        <span className="mr-tabular text-xs text-muted">{archivedParticipants.length} 人</span>
+                        <span className="text-xs font-medium text-muted">{ui("本场参会声纹")}</span>
+                        <span className="mr-tabular text-xs text-muted">{archivedParticipants.length} {ui("人")}</span>
                       </div>
                       <div className="flex flex-wrap gap-1.5">
                         {archivedParticipants.map((sp) => (
@@ -724,11 +721,10 @@ export default function RecordingView() {
                   >
                     <div className="mb-2 flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
-                        <span className="text-xs font-medium text-muted">纪要摘要预览</span>
+                        <span className="text-xs font-medium text-muted">{ui("纪要摘要预览")}</span>
                         {archiveSummary?.status === 'completed' && (
                           <span className="rounded-full bg-accent-soft px-2 py-0.5 text-[11px] font-medium text-accent">
-                            已就绪
-                          </span>
+                            {ui("已就绪")} </span>
                         )}
                       </div>
                       {archiveSummary?.content && (
@@ -738,22 +734,20 @@ export default function RecordingView() {
                           ) : (
                             <Eye size={12} strokeWidth={1.8} />
                           )}
-                          预览完整 Markdown
-                        </span>
+                          {ui("预览完整 Markdown")} </span>
                       )}
                     </div>
                     {archiveLoading ? (
                       <div className="flex items-center gap-2 py-2 text-xs text-muted">
                         <Loader2 size={13} className="animate-spin text-accent" />
-                        读取纪要摘要…
-                      </div>
+                        {ui("读取纪要摘要…")} </div>
                     ) : summaryPreview ? (
                       <p className="text-[13.5px] leading-relaxed text-ink-2">{summaryPreview}</p>
                     ) : (
                       <p className="text-xs text-muted">
                         {archiveSummary?.status === 'generating'
-                          ? 'AI 正在生成会议纪要，可点击下方进入详情查看进度。'
-                          : '暂无纪要摘要，点击下方「查看完整纪要」可查看转录或生成纪要。'}
+                          ? ui("AI 正在生成会议纪要，可点击下方进入详情查看进度。")
+                          : ui("暂无纪要摘要，点击下方「查看完整纪要」可查看转录或生成纪要。")}
                       </p>
                     )}
                   </div>
@@ -764,9 +758,9 @@ export default function RecordingView() {
                   <div className="flex items-start justify-between gap-4">
                     <div className="min-w-0">
                       <div className="flex items-center gap-2">
-                        <span className="text-xs font-medium text-pass-muted">会议归档卡</span>
+                        <span className="text-xs font-medium text-pass-muted">{ui("会议归档卡")}</span>
                         <span className="rounded-full bg-surface/70 px-2.5 py-0.5 text-[11px] font-medium text-pass-ink">
-                          {archivedMeeting.source === 'live' ? '实时录音' : '导入音频'}
+                          {archivedMeeting.source === 'live' ? ui("实时录音") : ui("导入音频")}
                         </span>
                       </div>
                       <h1 className="mt-1.5 truncate font-display text-[21px] font-medium tracking-[-0.02em] text-pass-ink">
@@ -777,25 +771,25 @@ export default function RecordingView() {
 
                   <div className="mr-pass-divider mt-4 grid grid-cols-3 gap-4 py-4">
                     <div>
-                      <div className="text-[11px] font-medium text-pass-muted">录制时长</div>
+                      <div className="text-[11px] font-medium text-pass-muted">{ui("录制时长")}</div>
                       <div className="mt-1 flex items-baseline gap-1.5">
                         <span className="mr-display-num text-[24px] leading-none text-pass-ink">
                           {archivedDurationMin ? `${archivedDurationMin}m` : '—'}
                         </span>
-                        <span className="text-xs text-pass-muted">有效音频</span>
+                        <span className="text-xs text-pass-muted">{ui("有效音频")}</span>
                       </div>
                     </div>
                     <div>
-                      <div className="text-[11px] font-medium text-pass-muted">参会声纹</div>
+                      <div className="text-[11px] font-medium text-pass-muted">{ui("参会声纹")}</div>
                       <div className="mt-1 flex items-baseline gap-1.5">
                         <span className="mr-display-num text-[24px] leading-none text-pass-ink">
                           {archivedMeeting.participants?.length ?? 0}
                         </span>
-                        <span className="text-xs text-pass-muted">位成员</span>
+                        <span className="text-xs text-pass-muted">{ui("位成员")}</span>
                       </div>
                     </div>
                     <div>
-                      <div className="text-[11px] font-medium text-pass-muted">智能纪要</div>
+                      <div className="text-[11px] font-medium text-pass-muted">{ui("智能纪要")}</div>
                       <div className="mt-1 flex items-baseline gap-1.5">
                         <span className="mr-display-num text-[24px] leading-none text-pass-ink">
                           {archiveSummary?.status === 'completed'
@@ -806,10 +800,10 @@ export default function RecordingView() {
                         </span>
                         <span className="text-xs text-pass-muted">
                           {archiveSummary?.status === 'completed'
-                            ? '已生成'
+                            ? ui("已生成")
                             : archiveSummary?.status === 'generating'
-                              ? '生成中'
-                              : '待生成'}
+                              ? ui("生成中")
+                              : ui("待生成")}
                         </span>
                       </div>
                     </div>
@@ -830,8 +824,7 @@ export default function RecordingView() {
                           className="mr-pass-seg mr-pass-seg-active h-10 px-4"
                         >
                           <Mic size={13} strokeWidth={1.8} />
-                          继续追加录音
-                        </button>
+                          {ui("继续追加录音")} </button>
                       )}
                       {activeEvent && (
                         <button
@@ -840,8 +833,7 @@ export default function RecordingView() {
                           className="mr-pass-seg h-10 px-3.5 hover:bg-surface/45"
                         >
                           <RotateCcw size={13} strokeWidth={1.75} />
-                          另开新录音
-                        </button>
+                          {ui("另开新录音")} </button>
                       )}
                     </div>
 
@@ -850,8 +842,7 @@ export default function RecordingView() {
                       onClick={() => navigate(`/meeting/${archivedMeeting.id}`)}
                       className="mr-pass-cta"
                     >
-                      查看完整纪要
-                      <ArrowUpRight size={15} strokeWidth={1.8} className="mr-arrow-nudge" />
+                      {ui("查看完整纪要")} <ArrowUpRight size={15} strokeWidth={1.8} className="mr-arrow-nudge" />
                     </button>
                   </div>
                 </div>
@@ -872,11 +863,11 @@ export default function RecordingView() {
                   <div className="flex items-center justify-between gap-3">
                     <div className="flex items-center gap-2.5">
                       <span className="text-xs font-medium text-muted">
-                        {activeEvent ? '待录日程' : '即时会议'}
+                        {activeEvent ? ui("待录日程") : ui("即时会议")}
                       </span>
                       <span className="inline-flex items-center gap-1.5 rounded-full bg-surface-raised px-2.5 py-0.5 text-[11px] font-medium text-ink-2">
                         <span className="h-1.5 w-1.5 rounded-full bg-success-dot" />
-                        {activeEvent ? '行程已同步' : '随时开始'}
+                        {activeEvent ? ui("行程已同步") : ui("随时开始")}
                       </span>
                     </div>
 
@@ -892,14 +883,14 @@ export default function RecordingView() {
                         {activeEvent && !activeEvent.allDay ? fmtHM(activeEvent.startMs) : nowHM}
                       </div>
                       <div className="mt-2 truncate text-xs font-medium text-ink-2">
-                        {activeEvent ? '计划开始' : '当前时刻'}
+                        {activeEvent ? ui("计划开始") : ui("当前时刻")}
                       </div>
                     </div>
 
                     <div className="flex flex-col items-center">
                       <span className="mr-tabular mb-1.5 inline-flex items-center gap-1.5 rounded-full bg-obsidian px-3 py-1 text-[11px] font-medium text-obsidian-ink shadow-obsidian">
                         <Mic size={11} strokeWidth={1.8} />
-                        {eventDurationMin ? `${eventDurationMin} 分钟行程` : '实时监听就绪'}
+                        {eventDurationMin ? ui("{0} 分钟行程", eventDurationMin) : ui("实时监听就绪")}
                       </span>
                       <svg viewBox="0 0 240 52" className="h-[52px] w-full overflow-visible" aria-hidden="true">
                         <defs>
@@ -936,7 +927,7 @@ export default function RecordingView() {
                         {activeEvent && !activeEvent.allDay ? fmtHM(activeEvent.endMs) : '00:00'}
                       </div>
                       <div className="mt-2 truncate text-xs font-medium text-muted">
-                        {activeEvent ? '计划结束' : '待命计时'}
+                        {activeEvent ? ui("计划结束") : ui("待命计时")}
                       </div>
                     </div>
                   </div>
@@ -946,24 +937,23 @@ export default function RecordingView() {
                 <div className="space-y-4 border-t border-rule-soft pt-5">
                   <div className="flex flex-col gap-2">
                     <div className="flex items-center justify-between">
-                      <span className="text-xs font-medium text-muted">参会人声纹识别名单</span>
-                      <span className="mr-tabular text-xs text-muted">已选 {participants.length} 人</span>
+                      <span className="text-xs font-medium text-muted">{ui("参会人声纹识别名单")}</span>
+                      <span className="mr-tabular text-xs text-muted">{ui("已选")} {participants.length} {ui("人")}</span>
                     </div>
                     <ParticipantPicker speakers={speakers} selected={participants} onToggle={toggleParticipant} />
                   </div>
 
                   <div>
                     <label htmlFor="meeting-context-input" className="mb-1.5 block text-xs font-medium text-muted">
-                      补充议程与关键词（可选）
-                    </label>
+                      {ui("补充议程与关键词（可选）")} </label>
                     <textarea
                       id="meeting-context-input"
                       value={meetingNotes}
                       onChange={(e) => setMeetingNotes(e.target.value)}
                       placeholder={
                         activeEvent
-                          ? '可选填写本次会议议程、背景或专有名词（时间、地点与成员姓名已自动关联，开录时一并提供给 AI）'
-                          : '可直接粘贴会议议程、背景信息、专有名词或相关链接，供 AI 纪要生成参考…'
+                          ? ui("可选填写本次会议议程、背景或专有名词（时间、地点与成员姓名已自动关联，开录时一并提供给 AI）")
+                          : ui("可直接粘贴会议议程、背景信息、专有名词或相关链接，供 AI 纪要生成参考…")
                       }
                       rows={4}
                       className="mr-field resize-none rounded-md border-rule-soft bg-surface-raised/85 px-4 py-3 text-[13.5px] leading-relaxed"
@@ -976,45 +966,45 @@ export default function RecordingView() {
                   <div className="flex items-start justify-between gap-4">
                     <div className="min-w-0">
                       <div className="flex items-center gap-2">
-                        <span className="text-xs font-medium text-pass-muted">会议声学卡</span>
+                        <span className="text-xs font-medium text-pass-muted">{ui("会议声学卡")}</span>
                         <span className="rounded-full bg-surface/70 px-2.5 py-0.5 text-[11px] font-medium text-pass-ink">
-                          {tabAudio ? '双轨收音' : '实时收音'}
+                          {tabAudio ? ui("双轨收音") : ui("实时收音")}
                         </span>
                       </div>
                       <h1 className="mt-1.5 truncate font-display text-[21px] font-medium tracking-[-0.02em] text-pass-ink">
-                        {activeEvent ? activeEvent.title : '准备开始新会议'}
+                        {activeEvent ? activeEvent.title : ui("准备开始新会议")}
                       </h1>
                     </div>
                   </div>
 
                   <div className="mr-pass-divider mt-4 grid grid-cols-3 gap-4 py-4">
                     <div>
-                      <div className="text-[11px] font-medium text-pass-muted">参会声纹</div>
+                      <div className="text-[11px] font-medium text-pass-muted">{ui("参会声纹")}</div>
                       <div className="mt-1 flex items-baseline gap-1.5">
                         <span className="mr-display-num text-[24px] leading-none text-pass-ink">{participants.length}</span>
-                        <span className="text-xs text-pass-muted">位成员</span>
+                        <span className="text-xs text-pass-muted">{ui("位成员")}</span>
                       </div>
                     </div>
                     <div>
-                      <div className="text-[11px] font-medium text-pass-muted">收音模式</div>
+                      <div className="text-[11px] font-medium text-pass-muted">{ui("收音模式")}</div>
                       <div key={tabAudio ? '2ch' : '1ch'} className="mr-tab-in mt-1 flex items-baseline gap-1.5">
                         <span className="mr-display-num text-[24px] leading-none text-pass-ink">
                           {tabAudio ? '2ch' : '1ch'}
                         </span>
-                        <span className="text-xs text-pass-muted">{tabAudio ? '麦 + 标签页' : '仅麦克风'}</span>
+                        <span className="text-xs text-pass-muted">{tabAudio ? ui("麦 + 标签页") : ui("仅麦克风")}</span>
                       </div>
                     </div>
                     <div>
-                      <div className="text-[11px] font-medium text-pass-muted">智能纪要</div>
+                      <div className="text-[11px] font-medium text-pass-muted">{ui("智能纪要")}</div>
                       <div className="mt-1 flex items-baseline gap-1.5">
-                        <span className="mr-display-num text-[24px] leading-none text-pass-ink">Auto</span>
-                        <span className="text-xs text-pass-muted">停录即生成</span>
+                        <span className="mr-display-num text-[24px] leading-none text-pass-ink">{ui("自动")}</span>
+                        <span className="text-xs text-pass-muted">{ui("停录即生成")}</span>
                       </div>
                     </div>
                   </div>
 
                   <div className="mr-pass-divider flex flex-wrap items-center justify-between gap-3 pt-4">
-                    <div ref={audioSlider.containerRef} className="mr-pass-rail" role="group" aria-label="收音来源">
+                    <div ref={audioSlider.containerRef} className="mr-pass-rail" role="group" aria-label={ui("收音来源")}>
                       <span
                         aria-hidden="true"
                         className="mr-pass-seg-indicator"
@@ -1032,8 +1022,7 @@ export default function RecordingView() {
                         className={`mr-pass-seg ${!tabAudio ? 'mr-pass-seg-active' : ''}`}
                       >
                         <Mic size={13} strokeWidth={1.75} />
-                        仅麦克风
-                      </button>
+                        {ui("仅麦克风")} </button>
                       <button
                         ref={audioSlider.registerItem('tab')}
                         type="button"
@@ -1042,8 +1031,7 @@ export default function RecordingView() {
                         className={`mr-pass-seg ${tabAudio ? 'mr-pass-seg-active' : ''}`}
                       >
                         <MonitorSpeaker size={13} strokeWidth={1.75} />
-                        麦克风 + 标签页音频
-                      </button>
+                        {ui("麦克风 + 标签页音频")} </button>
                     </div>
 
                     <button
@@ -1053,8 +1041,7 @@ export default function RecordingView() {
                       className="mr-pass-cta"
                     >
                       <span className="flex h-2.5 w-2.5 items-center justify-center rounded-full bg-danger" aria-hidden="true" />
-                      开始监听录音
-                    </button>
+                      {ui("开始监听录音")} </button>
                   </div>
                 </div>
 
@@ -1075,20 +1062,19 @@ export default function RecordingView() {
               <span className={`h-2.5 w-2.5 rounded-full ${phase === 'paused' ? 'bg-warn' : 'bg-danger pulse-dot'}`} />
               <span className="font-display text-sm font-semibold text-ink">
                 {phase === 'starting'
-                  ? '正在启动实时转录引擎…'
+                  ? ui("正在启动实时转录引擎…")
                   : phase === 'paused'
-                    ? '录音已暂停'
+                    ? ui("录音已暂停")
                     : phase === 'stopping'
-                      ? '正在保存录音…'
-                      : '实时转录中'}
+                      ? ui("正在保存录音…")
+                      : ui("实时转录中")}
               </span>
               {rec.meetingTitle && (
                 <span className="max-w-[320px] truncate text-sm font-medium text-ink-2">· {rec.meetingTitle}</span>
               )}
               {rec.isResume && (
                 <span className="rounded-full bg-accent-soft px-2 py-0.5 text-[11px] font-medium text-accent">
-                  续录中
-                </span>
+                  {ui("续录中")} </span>
               )}
               {recordingActive && (
                 <span className="mr-tabular rounded-full bg-obsidian px-2.5 py-0.5 text-xs font-medium text-obsidian-ink">
@@ -1099,8 +1085,7 @@ export default function RecordingView() {
             {segments.length > 0 && (
               <button type="button" onClick={copyAll} className="mr-btn-secondary h-8 px-3 text-xs">
                 <Copy size={13} />
-                复制全文
-              </button>
+                {ui("复制全文")} </button>
             )}
           </div>
 
@@ -1117,9 +1102,9 @@ export default function RecordingView() {
                     {phase === 'starting' ? <Loader2 size={20} className="animate-spin" /> : <Mic size={20} />}
                   </div>
                   <p className="text-sm font-medium text-ink">
-                    {phase === 'starting' ? '正在启动麦克风并拉起语音模型…' : '正在聆听会议发言…'}
+                    {phase === 'starting' ? ui("正在启动麦克风并拉起语音模型…") : ui("正在聆听会议发言…")}
                   </p>
-                  <p className="text-xs text-muted">系统将按分段实时输出说话人与字幕，点击说话人标签可随时更正姓名</p>
+                  <p className="text-xs text-muted">{ui("系统将按分段实时输出说话人与字幕，点击说话人标签可随时更正姓名")}</p>
                 </div>
               ) : (
                 <div className="space-y-4">
@@ -1130,7 +1115,7 @@ export default function RecordingView() {
                         <button
                           type="button"
                           onClick={() => setLabeling(s)}
-                          title="点击标注说话人姓名"
+                          title={ui("点击标注说话人姓名")}
                           className={`min-w-[56px] shrink-0 text-left text-xs font-semibold hover:underline ${speakerColor(s.speaker)}`}
                         >
                           {s.speaker}

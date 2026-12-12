@@ -1,3 +1,4 @@
+import { ui, useLanguage } from '../i18n'
 // Ciel 历史纪要页：按日期分组展示全部会议记录，支持搜索、按来源筛选与删除管理。
 import { ArrowUpRight, FileText, Mic, Search, Trash2, Upload, X } from 'lucide-react'
 import { useMemo, useState } from 'react'
@@ -10,17 +11,18 @@ import { useSlidingIndicator } from '../components/useSlidingIndicator'
 type SourceFilter = 'all' | 'live' | 'import'
 
 const statusBadge: Record<string, { label: string; dot: string; cls: string }> = {
-  recording: { label: '录制中', dot: 'bg-danger pulse-dot', cls: 'bg-danger-soft text-danger' },
-  processing: { label: '处理中', dot: 'bg-warn pulse-dot', cls: 'bg-warn-soft text-warn' },
-  failed: { label: '处理失败', dot: 'bg-danger', cls: 'bg-danger-soft text-danger' },
+  recording: { label: "录制中", dot: 'bg-danger pulse-dot', cls: 'bg-danger-soft text-danger' },
+  processing: { label: "处理中", dot: 'bg-warn pulse-dot', cls: 'bg-warn-soft text-warn' },
+  failed: { label: "处理失败", dot: 'bg-danger', cls: 'bg-danger-soft text-danger' },
 }
 
 export default function HistoryPage() {
+  const language = useLanguage()
   const { meetings, refetchMeetings, openImport } = useApp()
   const navigate = useNavigate()
   const [search, setSearch] = useState('')
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>('all')
-  const filterSlider = useSlidingIndicator(sourceFilter)
+  const filterSlider = useSlidingIndicator(sourceFilter, language)
   const [deleting, setDeleting] = useState<Meeting | null>(null)
   const [busy, setBusy] = useState(false)
   const [deleteErr, setDeleteErr] = useState('')
@@ -42,27 +44,27 @@ export default function HistoryPage() {
     yesterday.setDate(today.getDate() - 1)
     const todayKey = today.toDateString()
     const yestKey = yesterday.toDateString()
-    const weekdays = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
+    const weekdays = [ui("周日"), ui("周一"), ui("周二"), ui("周三"), ui("周四"), ui("周五"), ui("周六")]
 
     for (const m of filtered) {
       const d = new Date(m.createdAt)
       const key = d.toDateString()
       let group = map.get(key)
       if (!group) {
-        const md = `${d.getMonth() + 1}月${d.getDate()}日`
+        const md = ui("{0}月{1}日", d.getMonth() + 1, d.getDate())
         const label =
           key === todayKey
-            ? `今天  ${md}`
+            ? ui("今天  {0}", md)
             : key === yestKey
-              ? `昨天  ${md}`
-              : `${d.getFullYear() === today.getFullYear() ? '' : `${d.getFullYear()}年`}${md} ${weekdays[d.getDay()]}`
+              ? ui("昨天  {0}", md)
+              : `${d.getFullYear() === today.getFullYear() ? '' : ui("{0}年", d.getFullYear())}${md} ${weekdays[d.getDay()]}`
         group = { label, items: [] }
         map.set(key, group)
       }
       group.items.push(m)
     }
     return [...map.values()]
-  }, [filtered])
+  }, [filtered, language])
 
   const doDelete = async () => {
     if (!deleting || busy) return
@@ -85,9 +87,9 @@ export default function HistoryPage() {
         {/* 顶部工具栏 */}
         <div className="flex flex-wrap items-center gap-3 border-b border-rule-soft px-6 py-4">
           <div className="flex items-baseline gap-2.5">
-            <h1 className="font-display text-[18px] font-semibold tracking-[-0.02em] text-ink">历史纪要</h1>
+            <h1 className="font-display text-[18px] font-semibold tracking-[-0.02em] text-ink">{ui("历史纪要")}</h1>
             <span className="mr-display-num text-[24px] leading-none text-accent">{meetings.length}</span>
-            <span className="text-xs text-muted">场会议</span>
+            <span className="text-xs text-muted">{ui("场会议")}</span>
           </div>
 
           <div className="relative ml-2 w-64">
@@ -95,15 +97,15 @@ export default function HistoryPage() {
             <input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="搜索会议标题…"
-              aria-label="搜索历史会议"
+              placeholder={ui("搜索会议标题…")}
+              aria-label={ui("搜索历史会议")}
               className="mr-field rounded-full py-1.5 pl-8 pr-7 text-xs"
             />
             {search && (
               <button
                 type="button"
                 onClick={() => setSearch('')}
-                aria-label="清空搜索"
+                aria-label={ui("清空搜索")}
                 className="mr-chip-in absolute right-2.5 top-2 text-muted transition-colors hover:text-ink"
               >
                 <X size={13} />
@@ -112,7 +114,7 @@ export default function HistoryPage() {
           </div>
 
           {/* 来源分段筛选（滑动胶囊指示器） */}
-          <div ref={filterSlider.containerRef} className="mr-seg-dock gap-0.5 text-xs" role="group" aria-label="按来源筛选">
+          <div ref={filterSlider.containerRef} className="mr-seg-dock gap-0.5 text-xs" role="group" aria-label={ui("按来源筛选")}>
             <span
               aria-hidden="true"
               className="mr-seg-indicator"
@@ -124,9 +126,9 @@ export default function HistoryPage() {
             />
             {(
               [
-                ['all', '全部'],
-                ['live', '实时录音'],
-                ['import', '导入音频'],
+                ['all', ui("全部")],
+                ['live', ui("实时录音")],
+                ['import', ui("导入音频")],
               ] as const
             ).map(([k, label]) => (
               <button
@@ -144,12 +146,10 @@ export default function HistoryPage() {
           <div className="ml-auto flex items-center gap-2">
             <button type="button" onClick={openImport} className="mr-btn-secondary h-8 px-3.5 text-xs">
               <Upload size={13} />
-              导入音视频
-            </button>
+              {ui("导入音视频")} </button>
             <button type="button" onClick={() => navigate('/')} className="mr-btn-primary h-8 px-3.5 text-xs">
               <Mic size={13} />
-              新建录音
-            </button>
+              {ui("新建录音")} </button>
           </div>
         </div>
 
@@ -161,10 +161,10 @@ export default function HistoryPage() {
                 <FileText size={20} strokeWidth={1.6} />
               </div>
               <p className="text-sm font-medium text-ink">
-                {meetings.length === 0 ? '还没有会议记录' : '没有匹配的会议纪要'}
+                {meetings.length === 0 ? ui("还没有会议记录") : ui("没有匹配的会议纪要")}
               </p>
               <p className="text-xs text-muted">
-                {meetings.length === 0 ? '去工作台开始录音，或导入已有音视频生成纪要' : '尝试更换搜索关键词或筛选条件'}
+                {meetings.length === 0 ? ui("去工作台开始录音，或导入已有音视频生成纪要") : ui("尝试更换搜索关键词或筛选条件")}
               </p>
             </div>
           ) : (
@@ -196,15 +196,15 @@ export default function HistoryPage() {
                               {badge && (
                                 <span className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium ${badge.cls}`}>
                                   <span className={`h-1.5 w-1.5 rounded-full ${badge.dot}`} />
-                                  {badge.label}
+                                  {ui(badge.label)}
                                 </span>
                               )}
                             </div>
                             <div className="mr-tabular mt-1 flex flex-wrap items-center gap-3 text-xs text-muted">
                               <span>{hm}</span>
-                              <span>{m.source === 'live' ? '实时录音' : '导入音频'}</span>
+                              <span>{m.source === 'live' ? ui("实时录音") : ui("导入音频")}</span>
                               {m.participants && m.participants.length > 0 && (
-                                <span>{m.participants.length} 位参会人</span>
+                                <span>{m.participants.length} {ui("位参会人")}</span>
                               )}
                             </div>
                           </div>
@@ -221,8 +221,8 @@ export default function HistoryPage() {
                                 e.stopPropagation()
                                 setDeleting(m)
                               }}
-                              aria-label={`删除 ${m.title}`}
-                              title="删除会议"
+                              aria-label={ui("删除 {0}", m.title)}
+                              title={ui("删除会议")}
                               className="mr-pane-btn h-8 w-8 scale-90 p-0 opacity-0 hover:bg-danger-soft hover:text-danger group-hover:scale-100 group-hover:opacity-100 focus-visible:scale-100 focus-visible:opacity-100"
                             >
                               <Trash2 size={14} />
@@ -247,22 +247,20 @@ export default function HistoryPage() {
 
       {deleting && (
         <Modal
-          title="删除会议"
+          title={ui("删除会议")}
           onClose={() => setDeleting(null)}
           footer={
             <>
               <button type="button" onClick={() => setDeleting(null)} className="mr-btn-secondary">
-                取消
-              </button>
+                {ui("取消")} </button>
               <button type="button" onClick={doDelete} disabled={busy} className="mr-btn-danger">
-                {busy ? '删除中…' : '删除'}
+                {busy ? ui("删除中…") : ui("删除")}
               </button>
             </>
           }
         >
           <p className="text-sm text-ink-2">
-            确定永久删除 <strong className="font-semibold text-ink">{deleting.title}</strong> 及其录音与纪要？此操作不可撤销。
-          </p>
+            {ui("确定永久删除")} <strong className="font-semibold text-ink">{deleting.title}</strong> {ui("及其录音与纪要？此操作不可撤销。")} </p>
           {deleteErr && (
             <p className="mt-3 rounded-md bg-danger-soft px-3 py-2 text-xs text-danger">{deleteErr}</p>
           )}

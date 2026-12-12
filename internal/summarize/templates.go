@@ -1,6 +1,32 @@
 package summarize
 
-import "github.com/kaiye/meeting-room/internal/store"
+import (
+	_ "embed"
+	"encoding/json"
+	"github.com/kaiye/meeting-room/internal/store"
+)
+
+//go:embed template_en.json
+var englishTemplateJSON []byte
+var englishTemplates = func() map[string]string {
+	var translations map[string]string
+	if err := json.Unmarshal(englishTemplateJSON, &translations); err != nil {
+		panic(err)
+	}
+	return translations
+}()
+
+func LocalizeTemplate(t *store.SummaryTemplate, english bool) {
+	if !english || !t.Builtin {
+		return
+	}
+	if name, ok := englishTemplates[t.Name]; ok {
+		t.Name = name
+	}
+	if prompt, ok := englishTemplates[t.Prompt]; ok {
+		t.Prompt = prompt
+	}
+}
 
 // Built-in template seeds. They live in the DB after first startup and are
 // fully user-editable in settings; this list only fills missing rows.

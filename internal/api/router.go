@@ -42,6 +42,8 @@ type Server struct {
 	// process that owned it died", and nothing stops a second instance from
 	// opening the same data dir — so the manual stop below consults this
 	// map, which only ever answers for the process that owns the socket.
+	modelMu       sync.Mutex
+	downloads     map[string]downloadStatus
 	liveMu        sync.Mutex
 	liveActive    map[string]bool
 	liveStreaming map[string]bool
@@ -49,7 +51,7 @@ type Server struct {
 
 func NewServer(cfg config.Config, st *store.Store, hub *ws.Hub, asrMgr *asr.Manager) *Server {
 	return &Server{
-		cfg:           cfg,
+		cfg: cfg, downloads: make(map[string]downloadStatus),
 		st:            st,
 		hub:           hub,
 		asr:           asrMgr,
@@ -103,6 +105,9 @@ func (s *Server) Router() *mux.Router {
 	v1.HandleFunc("/speakers/{id}/sample/audio", s.serveSpeakerSample).Methods(http.MethodGet)
 	v1.HandleFunc("/speakers/{id}", s.updateSpeaker).Methods(http.MethodPut)
 	v1.HandleFunc("/speakers/{id}", s.deleteSpeaker).Methods(http.MethodDelete)
+	v1.HandleFunc("/asr/models", s.localModels).Methods(http.MethodGet)
+	v1.HandleFunc("/asr/models/{model}", s.removeLocalModel).Methods(http.MethodDelete)
+	v1.HandleFunc("/asr/models/{model}/install", s.installModel).Methods(http.MethodPost)
 	v1.HandleFunc("/settings/models", s.listRemoteModels).Methods(http.MethodPost)
 	v1.HandleFunc("/settings", s.getSettings).Methods(http.MethodGet)
 	v1.HandleFunc("/settings/transcribe", s.putTranscribeSettings).Methods(http.MethodPut)

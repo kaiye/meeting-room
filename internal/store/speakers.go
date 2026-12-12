@@ -21,11 +21,11 @@ type Speaker struct {
 	Name       string   `db:"name" json:"name"`
 	AliasesRaw string   `db:"aliases" json:"-"`
 	Aliases    []string `db:"-" json:"aliases"`
-	NameEn     string   `db:"name_en" json:"nameEn"`
-	Email      string   `db:"email" json:"email"`
+
+	Email string `db:"email" json:"email"`
 	// Display is the meeting-facing name (nickname first); computed.
-	Display string `db:"-" json:"displayName"`
-	ClipCount  int      `db:"clip_count" json:"clipCount"`
+	Display   string `db:"-" json:"displayName"`
+	ClipCount int    `db:"clip_count" json:"clipCount"`
 	// SampleSeconds is the duration of the (single) newest sample.
 	SampleSeconds float64   `db:"sample_seconds" json:"sampleSeconds"`
 	CreatedAt     time.Time `db:"created_at" json:"createdAt"`
@@ -101,9 +101,6 @@ func (sp *Speaker) DisplayName() string {
 func (sp *Speaker) AllNames() []string {
 	out := []string{sp.Name}
 	out = append(out, sp.Aliases...)
-	if sp.NameEn != "" {
-		out = append(out, sp.NameEn)
-	}
 	if sp.Email != "" {
 		out = append(out, sp.Email)
 	}
@@ -125,7 +122,7 @@ type SpeakerClip struct {
 func (s *Store) ListSpeakers(ctx context.Context) ([]Speaker, error) {
 	sp := []Speaker{}
 	err := s.db.SelectContext(ctx, &sp, `
-		SELECT s.id, s.name, s.aliases, s.name_en, s.email, s.created_at, s.updated_at,
+		SELECT s.id, s.name, s.aliases, s.email, s.created_at, s.updated_at,
 		       (SELECT count(*) FROM speaker_clips c WHERE c.speaker_id = s.id) AS clip_count,
 		       COALESCE((SELECT seconds FROM speaker_clips c WHERE c.speaker_id = s.id
 		                 ORDER BY c.created_at DESC LIMIT 1), 0) AS sample_seconds
@@ -154,7 +151,7 @@ func (s *Store) EnrollSpeakerName(ctx context.Context, name string) (*Speaker, e
 	var sp Speaker
 	err = s.db.GetContext(ctx, &sp, `
 		INSERT INTO speakers (id, name) VALUES ($1, $2)
-		RETURNING id, name, aliases, name_en, email, 0 AS clip_count, 0.0 AS sample_seconds, created_at, updated_at`,
+		RETURNING id, name, aliases, email, 0 AS clip_count, 0.0 AS sample_seconds, created_at, updated_at`,
 		uuid.NewString(), name)
 	sp.decodeAliases()
 	return &sp, err
@@ -189,7 +186,7 @@ func (s *Store) EnsureMember(ctx context.Context, name, email string) (*Speaker,
 	var sp Speaker
 	err = s.db.GetContext(ctx, &sp, `
 		INSERT INTO speakers (id, name, email) VALUES ($1, $2, $3)
-		RETURNING id, name, aliases, name_en, email, 0 AS clip_count, 0.0 AS sample_seconds, created_at, updated_at`,
+		RETURNING id, name, aliases, email, 0 AS clip_count, 0.0 AS sample_seconds, created_at, updated_at`,
 		uuid.NewString(), display, email)
 	sp.decodeAliases()
 	return &sp, true, err
@@ -218,7 +215,7 @@ func (s *Store) MergeMembers(ctx context.Context, targetID string, sourceIDs []s
 	for _, a := range aliases {
 		seen[strings.ToLower(a)] = true
 	}
-	nameEn, email := target.NameEn, target.Email
+	email := target.Email
 	var stale []string
 
 	tx, err := s.db.BeginTxx(ctx, nil)
@@ -237,9 +234,6 @@ func (s *Store) MergeMembers(ctx context.Context, targetID string, sourceIDs []s
 				seen[strings.ToLower(n)] = true
 				aliases = append(aliases, n)
 			}
-		}
-		if nameEn == "" {
-			nameEn = src.NameEn
 		}
 		if email == "" {
 			email = src.Email
@@ -284,8 +278,8 @@ func (s *Store) MergeMembers(ctx context.Context, targetID string, sourceIDs []s
 		return nil, err
 	}
 	if _, err := tx.ExecContext(ctx, `
-		UPDATE speakers SET aliases = $2, name_en = $3, email = $4, updated_at = datetime('now','subsec')
-		WHERE id = $1`, targetID, string(raw), nameEn, email); err != nil {
+		UPDATE speakers SET aliases = $2, email = $3, updated_at = datetime('now','subsec')
+		WHERE id = $1`, targetID, string(raw), email); err != nil {
 		return nil, err
 	}
 	for _, sid := range sourceIDs {
@@ -314,14 +308,14 @@ func (s *Store) DeleteSpeakerClipsExcept(ctx context.Context, speakerID, keepCli
 
 // UpdateSpeaker sets the member's profile: display name, nicknames,
 // english name and email.
-func (s *Store) UpdateSpeaker(ctx context.Context, id, name string, aliases []string, nameEn, email string) error {
+func (s *Store) UpdateSpeaker(ctx context.Context, id, name string, aliases []string, email string) error {
 	raw, err := json.Marshal(aliases)
 	if err != nil {
 		return err
 	}
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE speakers SET name = $2, aliases = $3, name_en = $4, email = $5, updated_at = datetime('now','subsec') WHERE id = $1`,
-		id, name, string(raw), nameEn, email)
+		`UPDATE speakers SET name = $2, aliases = $3, email = $4, updated_at = datetime('now','subsec') WHERE id = $1`,
+		id, name, string(raw), email)
 	if err != nil {
 		return err
 	}
