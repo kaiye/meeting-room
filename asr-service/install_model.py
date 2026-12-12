@@ -66,13 +66,18 @@ def install(hub, repo, manifest):
         try:
             if hub == "huggingface":
                 from huggingface_hub import HfApi, snapshot_download
-                files = HfApi().model_info(repo, files_metadata=True).siblings
+                info = HfApi().model_info(repo, files_metadata=True)
+                files = info.siblings
             else:
                 from modelscope import snapshot_download
                 from modelscope_hub.api import HubApi
                 files = HubApi().list_repo_files(repo, "model")
             report(stage="weights", total=sum(f.size or 0 for f in files))
-            path = snapshot_download(repo, cache_dir=str(cache))
+            if hub == "huggingface" and os.environ.get("MEETING_ROOM_DESKTOP"):
+                from download_snapshot import download_snapshot
+                path = download_snapshot(repo, info, cache)
+            else:
+                path = snapshot_download(repo, cache_dir=str(cache))
             from modelscope import snapshot_download as download_support
             support = ["iic/speech_fsmn_vad_zh-cn-16k-common-pytorch", "iic/speech_campplus_sv_zh-cn_16k-common"]
             if "paraformer" in repo:

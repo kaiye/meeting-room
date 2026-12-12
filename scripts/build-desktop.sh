@@ -25,7 +25,9 @@ node scripts/desktop-icon.cjs "$res/MeetingRoom.icns"
 cp "$audio/ffmpeg" "$res"
 cp "$audio/COPYING.LGPLv2.1" "$res/licenses/FFmpeg.txt"
 cp LICENSE "$res/licenses/MeetingRoom.txt"
-cp asr-service/{funasr_openai_server.py,install_model.py,start.sh,stop.sh} desktop/install-runtime.sh "$res/asr-service/"
+cp asr-service/{funasr_openai_server.py,install_model.py,start.sh,stop.sh} desktop/download_snapshot.py "$res/asr-service/"
+version=$(plutil -extract CFBundleShortVersionString raw desktop/Info.plist)
+sed "s/@VERSION@/$version/g" desktop/install-runtime.sh > "$res/asr-service/install-runtime.sh"
 digest=$(shasum -a 256 "$archive" | cut -d' ' -f1)
 echo "$digest $(stat -f %z "$archive")" > "$res/asr-service/runtime.lock"
 codesign --force --sign - "$res/meeting-room-server"

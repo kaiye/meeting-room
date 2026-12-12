@@ -14,7 +14,7 @@ target="runtime-$digest"
 if [[ ! -x "$target/bin/python3.11" ]]; then
   stage=$(mktemp -d "./install.XXXXXX")
   curl --fail --location --retry 3 --connect-timeout 20 --speed-time 90 --speed-limit 1024 --silent --show-error \
-    https://github.com/kaiye/meeting-room/releases/download/v0.1.0/asr-runtime-arm64.tar.gz -o "$stage/runtime.tar.gz"
+    https://github.com/kaiye/meeting-room/releases/download/v@VERSION@/asr-runtime-arm64.tar.gz -o "$stage/runtime.tar.gz"
   echo "$digest  $stage/runtime.tar.gz" | shasum -a 256 -c -
   mkdir "$stage/python"
   tar -xzf "$stage/runtime.tar.gz" -C "$stage/python"

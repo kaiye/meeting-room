@@ -7,3 +7,5 @@ node_modules/
 .worktrees/
 
 /desktop/build/
+
+/desktop/__pycache__/
