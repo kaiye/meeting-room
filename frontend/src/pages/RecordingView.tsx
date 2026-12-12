@@ -1,3 +1,4 @@
+import { desktopBridge } from '../desktopBridge'
 import { ui, useLanguage } from '../i18n'
 // Ciel 自解释会议工作台：左侧今日行程白瓷浮卡 + 右侧随会议生命周期自动切换的三态主卡（会议归档卡 / 待录日程卡 / 即时会议卡）。
 import {
@@ -991,7 +992,7 @@ export default function RecordingView() {
                         <span className="mr-display-num text-[24px] leading-none text-pass-ink">
                           {tabAudio ? '2ch' : '1ch'}
                         </span>
-                        <span className="text-xs text-pass-muted">{tabAudio ? ui("麦 + 标签页") : ui("仅麦克风")}</span>
+                        <span className="text-xs text-pass-muted">{tabAudio ? ui(desktopBridge ? "麦 + 系统" : "麦 + 标签页") : ui("仅麦克风")}</span>
                       </div>
                     </div>
                     <div>
@@ -1031,7 +1032,7 @@ export default function RecordingView() {
                         className={`mr-pass-seg ${tabAudio ? 'mr-pass-seg-active' : ''}`}
                       >
                         <MonitorSpeaker size={13} strokeWidth={1.75} />
-                        {ui("麦克风 + 标签页音频")} </button>
+                        {ui(desktopBridge ? "麦克风 + 系统音频" : "麦克风 + 标签页音频")} </button>
                     </div>
 
                     <button

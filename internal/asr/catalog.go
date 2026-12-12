@@ -4,9 +4,17 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 )
 
-const LocalURL = "http://127.0.0.1:8100/v1"
+func LocalPort() int {
+	if os.Getenv("MEETING_ROOM_DESKTOP") != "" {
+		return 18350
+	}
+	return 8100
+}
+func LocalURL() string { return "http://127.0.0.1:" + strconv.Itoa(LocalPort()) + "/v1" }
+
 const Qwen = "qwen3-asr-diarize"
 
 type LocalModel struct {
@@ -24,6 +32,9 @@ var Catalog = []LocalModel{
 }
 
 func (m LocalModel) Available(dir string) bool {
+	if os.Getenv("MEETING_ROOM_DESKTOP") != "" {
+		return runtime.GOOS == "darwin" && runtime.GOARCH == "arm64"
+	}
 	python := filepath.Join(dir, ".venv", "bin", "python")
 	if _, err := os.Stat(python); err != nil {
 		return false
@@ -36,6 +47,9 @@ func (m LocalModel) Available(dir string) bool {
 }
 
 func Manifest(id string) string {
+	if dir := os.Getenv("MEETING_ROOM_MODEL_DIR"); dir != "" {
+		return filepath.Join(dir, id+".path")
+	}
 	home, _ := os.UserHomeDir()
 	return filepath.Join(home, ".cache", "meeting-room", "models", id+".path")
 }

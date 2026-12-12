@@ -1,3 +1,4 @@
+import { desktopBridge } from './desktopBridge'
 import { ui } from './i18n'
 // 浏览器实时录音采集器：麦克风（+ 可选标签页音频）-> AudioWorklet 混音 -> 16kHz s16le 重采样 -> WebSocket 上行。
 // 作为全局单一权威状态源，通过 subscribe / useRecorder() 驱动 TopBar、RecordingView 与 MeetingDetails 实时同步，
@@ -70,6 +71,28 @@ export class Recorder {
   }
 
   onStopped: (meetingId: string, opts: { isResume: boolean }) => void = () => {}
+
+  constructor() {
+    if (!desktopBridge) return
+    window.addEventListener('meeting-room-native-recording', event => {
+      const {state, meetingId, error, voice} = (event as CustomEvent<Partial<RecorderSnapshot> & { voice?: boolean }>).detail
+      if (voice) { this.lastVoiceTs = Date.now(); return }
+      if (error) this.error = error
+      if (state === 'idle') {
+        this.finishSession(this.sessionSeq, meetingId ?? this.meetingId, true, this.error)
+        return
+      }
+      if (state === 'recording') {
+        this.lastVoiceTs = Date.now()
+        if (this.state === 'paused') this.pausedTotal += Date.now() - this.pausedAt
+        if (!this.startedAt) this.startedAt = Date.now()
+      }
+      if (state === 'paused') this.pausedAt = Date.now()
+      if (meetingId) this.meetingId = meetingId
+      if (state) this.state = state
+      this.emit()
+    })
+  }
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener)
@@ -209,6 +232,12 @@ export class Recorder {
     let workletUrl: string | null = null
 
     try {
+      if (desktopBridge) {
+        const {tabAudio, resumeMeetingId, ...options} = opts
+        return await desktopBridge.postMessage({action:'start', options:{
+          ...options, systemAudio:tabAudio, meetingId:resumeMeetingId ?? ''
+        }}) as string
+      }
       const mic = await navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: true, noiseSuppression: true },
       })
@@ -398,6 +427,7 @@ export class Recorder {
   }
 
   async pause() {
+    if (desktopBridge) { await desktopBridge.postMessage({action:'pause'}); return }
     if (this.state !== 'recording' || !this.audioCtx) return
     await this.audioCtx.suspend()
     this.pausedAt = Date.now()
@@ -406,6 +436,7 @@ export class Recorder {
   }
 
   async resume() {
+    if (desktopBridge) { await desktopBridge.postMessage({action:'resume'}); return }
     if (this.state !== 'paused' || !this.audioCtx) return
     await this.audioCtx.resume()
     this.pausedTotal += Date.now() - this.pausedAt
@@ -415,6 +446,10 @@ export class Recorder {
   }
 
   stop() {
+    if (desktopBridge) {
+      void desktopBridge.postMessage({action:'stop'}).catch(err => {this.error = String(err); this.emit()})
+      return
+    }
     if (this.state === 'idle' || this.state === 'stopping') return
     const seq = this.sessionSeq
     const currentId = this.meetingId
@@ -455,6 +490,7 @@ export class Recorder {
 
   // 紧急强制终止并释放麦克风（用于错误边界等兜底场景）。
   forceAbort() {
+    if (desktopBridge) { this.stop(); return }
     this.sessionSeq++
     this.clearStopFallback()
     this.releaseMedia()

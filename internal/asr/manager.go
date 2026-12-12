@@ -145,7 +145,11 @@ func (m *Manager) Start(ctx context.Context) (Status, error) {
 	m.mu.Unlock()
 	m.notify(m.Status(ctx))
 
-	startCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	timeout := 45 * time.Second
+	if os.Getenv("MEETING_ROOM_DESKTOP") != "" {
+		timeout = 3 * time.Minute
+	}
+	startCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	cmd := exec.CommandContext(startCtx, "bash", "./start.sh")
@@ -265,7 +269,7 @@ func (m *Manager) EnsureRunning(ctx context.Context, baseURL string) error {
 
 // RunIdleReaper 定期检查并在长时间闲置时自动停止本地 ASR 进程以回收内存。
 func (m *Manager) RunIdleReaper(ctx context.Context, isBusy func(context.Context) bool) {
-	if !m.Managed() || m.idleTimeout <= 0 {
+	if (!m.Managed() && os.Getenv("MEETING_ROOM_DESKTOP") == "") || m.idleTimeout <= 0 {
 		return
 	}
 	ticker := time.NewTicker(1 * time.Minute)

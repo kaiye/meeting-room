@@ -42,6 +42,7 @@ import binascii
 import hashlib
 import importlib.util
 import json
+import os
 import subprocess
 import tempfile
 import threading
@@ -64,8 +65,20 @@ SAME_SPEAKER_THRES = 0.45  # measured: same speaker ~0.65-0.75, different ~0.14-
 SAMPLE_RATE = 16000
 DEFAULT_QWEN3_MODEL = "mlx-community/Qwen3-ASR-1.7B-8bit"
 def installed_model(model_id: str, fallback: str) -> str:
-    manifest = Path.home() / ".cache" / "meeting-room" / "models" / (model_id + ".path")
+    directory = Path(os.environ.get("MEETING_ROOM_MODEL_DIR", Path.home() / ".cache" / "meeting-room" / "models"))
+    manifest = directory / (model_id + ".path")
     return manifest.read_text().strip() if manifest.is_file() else fallback
+
+
+def support_model(name: str) -> str:
+    if not os.environ.get("MEETING_ROOM_DESKTOP"):
+        return name
+    names = {
+        "fsmn-vad": "speech_fsmn_vad_zh-cn-16k-common-pytorch",
+        "ct-punc": "punc_ct-transformer_cn-en-common-vocab471067-large",
+        "cam++": "speech_campplus_sv_zh-cn_16k-common",
+    }
+    return installed_model(names.get(name, name.split("/")[-1]), name)
 
 
 _QWEN3_LANG_MAP = {
@@ -233,7 +246,7 @@ class Engine:
             "max_end_silence_time": max_end_silence_time,
         }
         self.sv = AutoModel(
-            model="iic/speech_campplus_sv_zh-cn_16k-common",
+            model=support_model("iic/speech_campplus_sv_zh-cn_16k-common"),
             ngpu=0, device="cpu",
             disable_update=True, disable_pbar=True, disable_log=True,
         )
@@ -279,9 +292,9 @@ class Engine:
             print("[paraformer] loading (first request)...", flush=True)
             self._asr = AutoModel(
                 model=installed_model("funasr-paraformer-diarize", "paraformer-zh"),
-                vad_model="fsmn-vad",
-                punc_model="ct-punc",
-                spk_model="cam++",
+                vad_model=support_model("fsmn-vad"),
+                punc_model=support_model("ct-punc"),
+                spk_model=support_model("cam++"),
                 # FSMN-VAD defaults are tuned for close-mic audio and silently drop
                 # quiet far-field speech in meeting rooms — measured ~25% content
                 # loss on real recordings. These thresholds keep that speech.
@@ -303,8 +316,8 @@ class Engine:
             # result already carries them — loading it would cost ~700MB unused.
             self._nano = AutoModel(
                 model=installed_model("fun-asr-nano-diarize", "FunAudioLLM/Fun-ASR-Nano-2512"),
-                vad_model="fsmn-vad",
-                spk_model="cam++",
+                vad_model=support_model("fsmn-vad"),
+                spk_model=support_model("cam++"),
                 vad_kwargs=self._vad_kwargs,
                 device="cpu", ngpu=0,
                 disable_update=True, disable_pbar=True, disable_log=True,
@@ -319,7 +332,7 @@ class Engine:
 
             print("[vad] loading fsmn-vad (first request)...", flush=True)
             self._vad = AutoModel(
-                model="fsmn-vad",
+                model=support_model("fsmn-vad"),
                 device="cpu", ngpu=0,
                 disable_update=True, disable_pbar=True, disable_log=True,
                 **self._vad_kwargs,

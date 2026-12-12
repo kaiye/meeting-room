@@ -1,4 +1,6 @@
 {
+  "麦 + 系统": "Mic + system",
+  "麦克风 + 系统音频": "Mic + system audio",
   "useApp 必须在 App 上下文内使用": "useApp requires an App provider",
   "Meeting Room 渲染异常:": "Meeting Room rendering error",
   "页面渲染出现异常": "Something went wrong",

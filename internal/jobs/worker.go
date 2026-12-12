@@ -133,7 +133,7 @@ func ResolveTranscribe(ts store.TranscribeSettings, cfg config.Config) store.Tra
 		}
 	}
 	if ts.Mode == "local" {
-		ts.BaseURL = asr.LocalURL
+		ts.BaseURL = asr.LocalURL()
 		ts.APIKey = ""
 		if ts.Model == "" {
 			ts.Model = asr.Qwen

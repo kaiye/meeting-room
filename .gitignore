@@ -5,3 +5,5 @@ logs/
 node_modules/
 /meeting-room
 .worktrees/
+
+/desktop/build/

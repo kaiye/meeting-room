@@ -8,11 +8,24 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
 
+func runtimeReady() bool {
+	if os.Getenv("MEETING_ROOM_DESKTOP") == "" {
+		return true
+	}
+	dir := os.Getenv("MEETING_ROOM_ASR_DIR")
+	lock, err := os.ReadFile(filepath.Join(dir, "runtime.lock"))
+	fields := strings.Fields(string(lock))
+	link, _ := os.Readlink(filepath.Join(dir, ".venv"))
+	return err == nil && len(fields) == 2 && link == "runtime-"+fields[0]
+}
+
 type downloadStatus struct {
+	Stage string `json:"-"`
 	State string `json:"state"`
 	Error string `json:"error,omitempty"`
 }
@@ -29,8 +42,22 @@ type installProgress struct {
 }
 
 func modelProgress(m asr.LocalModel, fallback downloadStatus) installProgress {
-	p := installProgress{downloadStatus: fallback}
-	if asr.Installed(m) {
+	p := installProgress{downloadStatus: fallback, Stage: fallback.Stage}
+	if fallback.State == "downloading" && fallback.Stage == "runtime" {
+		dir := os.Getenv("MEETING_ROOM_ASR_DIR")
+		lock, _ := os.ReadFile(filepath.Join(dir, "runtime.lock"))
+		if fields := strings.Fields(string(lock)); len(fields) == 2 {
+			p.Total, _ = strconv.ParseInt(fields[1], 10, 64)
+		}
+		files, _ := filepath.Glob(filepath.Join(dir, "install.*", "runtime.tar.gz"))
+		for _, file := range files {
+			if info, err := os.Stat(file); err == nil && info.Size() > p.Bytes {
+				p.Bytes = info.Size()
+			}
+		}
+		return p
+	}
+	if asr.Installed(m) && runtimeReady() {
 		return installProgress{downloadStatus: downloadStatus{State: "installed"}}
 	}
 	file := strings.TrimSuffix(asr.Manifest(m.ID), ".path") + ".progress"
@@ -78,7 +105,25 @@ func (s *Server) installModel(w http.ResponseWriter, r *http.Request) {
 		if state := modelProgress(m, s.downloads[m.ID]).State; state != "installed" && state != "downloading" {
 			_ = os.Remove(strings.TrimSuffix(asr.Manifest(m.ID), ".path") + ".progress")
 			s.downloads[m.ID] = downloadStatus{State: "downloading"}
+			if !runtimeReady() {
+				s.downloads[m.ID] = downloadStatus{State: "downloading", Stage: "runtime"}
+			}
 			go func(m asr.LocalModel) {
+				s.runtimeMu.Lock()
+				if !runtimeReady() {
+					out, err := exec.Command("/bin/bash", filepath.Join(s.cfg.ASRDir, "install-runtime.sh")).CombinedOutput()
+					if err != nil {
+						s.modelMu.Lock()
+						s.downloads[m.ID] = downloadStatus{State: "failed", Error: strings.TrimSpace(string(out)) + " (" + err.Error() + ")"}
+						s.modelMu.Unlock()
+						s.runtimeMu.Unlock()
+						return
+					}
+				}
+				s.runtimeMu.Unlock()
+				s.modelMu.Lock()
+				s.downloads[m.ID] = downloadStatus{State: "downloading"}
+				s.modelMu.Unlock()
 				cmd := exec.Command(filepath.Join(s.cfg.ASRDir, ".venv/bin/python"), filepath.Join(s.cfg.ASRDir, "install_model.py"), m.Hub, m.Repository, asr.Manifest(m.ID))
 				out, err := cmd.Output()
 				result := downloadStatus{State: "installed"}
@@ -87,7 +132,7 @@ func (s *Server) installModel(w http.ResponseWriter, r *http.Request) {
 					if detail == "" {
 						detail = err.Error()
 					}
-					result = downloadStatus{"failed", detail}
+					result = downloadStatus{State: "failed", Error: detail}
 				}
 				s.modelMu.Lock()
 				s.downloads[m.ID] = result

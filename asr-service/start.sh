@@ -20,7 +20,9 @@ else
   echo "已启动，等待 HTTP 就绪..."
 fi
 
-for i in $(seq 1 30); do
+wait_seconds=30
+if [[ -n "${MEETING_ROOM_DESKTOP:-}" ]]; then wait_seconds=165; fi
+for i in $(seq 1 "$wait_seconds"); do
   if [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 "http://127.0.0.1:$PORT/v1/models")" = "200" ]; then
     echo "✅ HTTP 就绪（${i}秒）  http://$HOST:$PORT/v1"
     echo "⚠️  模型是懒加载的，此刻还没进内存。首次转写前请跑 ./warmup.sh"
@@ -28,4 +30,4 @@ for i in $(seq 1 30); do
   fi
   sleep 1
 done
-echo "❌ 30 秒内未就绪，看日志：tail -30 funasr_api.log"; exit 1
+echo "❌ ${wait_seconds} 秒内未就绪，看日志：tail -30 funasr_api.log"; exit 1

@@ -1,3 +1,4 @@
+import { desktopBridge } from '../desktopBridge'
 import { ui, useLanguage, locale } from '../i18n'
 // Meeting workspace — three panes: transcript | comments | AI summary.
 // Select text in the transcript or summary to attach a comment; commented
@@ -747,10 +748,15 @@ export default function MeetingDetails() {
   }
 
   // Download the summary as a Markdown file (rewrites applied, same as copy).
-  const downloadSummary = () => {
+  const downloadSummary = async () => {
     const { text, unapplied } = appliedSummary()
     reportUnapplied(unapplied)
     if (unapplied.length > 0) return
+    if (desktopBridge) {
+      try { await desktopBridge.postMessage({ action: 'downloadSummary', title: meeting?.title ?? ui("会议纪要"), text }) }
+      catch (err) { setActionErr(err instanceof Error ? err.message : String(err)) }
+      return
+    }
     const blob = new Blob([text], { type: 'text/markdown;charset=utf-8' })
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')

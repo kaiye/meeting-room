@@ -79,7 +79,9 @@ def install(hub, repo, manifest):
                 support.append("iic/punc_ct-transformer_cn-en-common-vocab471067-large")
             for index, dependency in enumerate(support, 1):
                 report(stage="dependencies", step=index, steps=len(support))
-                download_support(dependency)
+                support_path = download_support(dependency)
+                if os.environ.get("MEETING_ROOM_DESKTOP"):
+                    atomic_write(manifest.parent / (dependency.split("/")[-1] + ".path"), str(Path(support_path).resolve()))
             atomic_write(manifest, str(Path(path).resolve()))
         except Exception as error:
             done.set()

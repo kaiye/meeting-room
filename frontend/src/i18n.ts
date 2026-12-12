@@ -1,3 +1,4 @@
+import { desktopBridge } from './desktopBridge'
 import { useSyncExternalStore } from 'react'
 import interfaceMessages from './messages.json'
 import templateMessages from '../../internal/summarize/template_en.json'
@@ -13,6 +14,7 @@ const listeners = new Set<() => void>()
 function apply(next: Language) {
   language = next
   document.documentElement.lang = locale()
+  void desktopBridge?.postMessage({action: "language", language}).catch(() => {})
   listeners.forEach(listener => listener())
 }
 export function setLanguage(next: Language) {
@@ -23,7 +25,7 @@ window.addEventListener('storage', event => {
   if (event.key === key || event.key === null) apply(readLanguage())
 })
 export function locale() { return language === 'zh' ? 'zh-CN' : 'en-US' }
-document.documentElement.lang = locale()
+apply(language)
 function subscribe(listener: () => void) {
   listeners.add(listener)
   return () => { listeners.delete(listener) }

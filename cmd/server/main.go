@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -41,7 +42,7 @@ func main() {
 	}
 
 	hub := ws.NewHub()
-	asrMgr := asr.NewManager(cfg.ASRDir, 8100, time.Duration(cfg.ASRIdleMinutes)*time.Minute)
+	asrMgr := asr.NewManager(cfg.ASRDir, asr.LocalPort(), time.Duration(cfg.ASRIdleMinutes)*time.Minute)
 	asrMgr.SetOnChange(func(status asr.Status) {
 		hub.Broadcast(map[string]any{"type": "asr-status", "asr": status})
 	})
@@ -58,9 +59,25 @@ func main() {
 		return err == nil && busy
 	})
 
+	var handler http.Handler = apiSrv.Router()
+	if instance := os.Getenv("MEETING_ROOM_DESKTOP"); instance != "" {
+		go func() { _, _ = io.Copy(io.Discard, os.Stdin); stop() }()
+		next := handler
+		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			origin := r.Header.Get("Origin")
+			if r.Host != cfg.Addr || r.Header.Get("Sec-Fetch-Site") == "cross-site" || (origin != "" && origin != "http://"+cfg.Addr) {
+				http.Error(w, "forbidden origin", http.StatusForbidden)
+				return
+			}
+			if r.URL.Path == "/healthz" {
+				w.Header().Set("X-Meeting-Room-Instance", instance)
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
 	srv := &http.Server{
 		Addr:    cfg.Addr,
-		Handler: apiSrv.Router(),
+		Handler: handler,
 		// Uploads and long polls are fine; WriteTimeout stays generous.
 		ReadHeaderTimeout: 10 * time.Second,
 	}
@@ -79,4 +96,8 @@ func main() {
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatalf("server: %v", err)
 	}
+	if os.Getenv("MEETING_ROOM_DESKTOP") != "" && ctx.Err() != nil {
+		_, _ = asrMgr.Stop(context.Background())
+	}
+
 }

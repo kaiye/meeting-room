@@ -239,11 +239,12 @@ export default function SettingsModal({ onClose }: { onClose: () => void }) {
             {localModels.map(m => {
               const downloading = m.state === 'downloading'
               const inUse = m.state === 'installed' && m.id === savedLocal
-              const percent = downloading && m.stage === 'weights' && m.total
+              const percent = downloading && (m.stage === 'weights' || m.stage === 'runtime') && m.total
                 ? Math.min(99, Math.floor(100 * (m.bytes || 0) / m.total)) : null
               let caption = tr('Download', '下载')
               if (downloading) {
                 if (m.stalled) caption = tr('Waiting for data', '等待数据')
+                else if (m.stage === 'runtime') caption = tr('Installing transcription engine…', '正在安装转录引擎…')
                 else if (m.stage === 'dependencies') caption = tr('Installing dependencies', '安装依赖') + ' ' + m.step + '/' + m.steps
                 else if (m.stage === 'weights') caption = tr('Downloading', '下载中')
                 else caption = tr('Connecting…', '连接中…')

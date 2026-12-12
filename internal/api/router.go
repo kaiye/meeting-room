@@ -42,6 +42,7 @@ type Server struct {
 	// process that owned it died", and nothing stops a second instance from
 	// opening the same data dir — so the manual stop below consults this
 	// map, which only ever answers for the process that owns the socket.
+	runtimeMu     sync.Mutex
 	modelMu       sync.Mutex
 	downloads     map[string]downloadStatus
 	liveMu        sync.Mutex
