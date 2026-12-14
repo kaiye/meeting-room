@@ -10,7 +10,7 @@ Record a meeting or import an audio file, review a timestamped transcript by spe
 
 Requires macOS 15 or later. Open the DMG, drag **Meeting Room** into **Applications**, then launch it. The current release is ad-hoc signed and has not been notarized by Apple. If macOS blocks the first launch, open **System Settings → Privacy & Security → Open Anyway** after trying to open the app.
 
-The 0.1.1 installer is about 22 MB and includes FFmpeg and the web server. You can use a remote provider immediately with your credentials. The first local model download also installs the shared inference runtime (about 327 MB). The app handles both downloads without a separate Python or Homebrew installation.
+The 0.2.0 installer is about 22 MB and includes FFmpeg and the web server. You can use a remote provider immediately with your credentials. The first local model download also installs the shared inference runtime (about 327 MB). The app handles both downloads without a separate Python or Homebrew installation.
 
 ## Transcribe your first meeting
 
@@ -21,6 +21,12 @@ The 0.1.1 installer is about 22 MB and includes FFmpeg and the web server. You c
 3. Open the meeting in **History** to play the audio, review speaker segments, or transcribe it again. To generate notes, configure **Settings → Summary model** with an OpenAI-compatible chat service, then choose a notes template in the meeting. You can revise the notes and download them as Markdown.
 
 The interface defaults to English. Switch to Chinese in **Settings → Interface language**. Transcription language and file/live chunk lengths are separate options under **Transcription → Advanced settings**.
+
+## Revise meeting notes
+
+Select text in the transcript or notes to correct, delete, or comment on it. Corrections select all exact matches by default. Uncheck any you want to keep. In a narrow window, open **Revisions** from the meeting toolbar.
+
+Choose **Apply revisions** to update the current notes. Corrections and deletions run locally. Comments and notes send the corrected minutes and suggestions to your configured summary model for targeted edits. Expand **Applied revisions** to review earlier changes. **Revision log** keeps the latest 50 attempts per meeting locally, including model prompts, inputs, and responses when available.
 
 ## Meeting context and data
 
