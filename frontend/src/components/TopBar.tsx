@@ -128,13 +128,13 @@ export default function TopBar() {
   }, [language])
 
   return (
-    <header className="relative z-sticky flex h-[58px] shrink-0 items-center justify-between gap-4 px-5">
+    <header className="relative z-sticky flex h-[58px] shrink-0 items-center justify-between gap-2 px-3 lg:gap-4 lg:px-5">
       {/* 左侧品牌 + 日期微标 */}
       <button
         type="button"
         onClick={() => navigate('/')}
         aria-label={ui("返回 Meeting Room 主页")}
-        className="flex items-center gap-2.5 rounded-full py-1 pl-1 pr-3 transition-colors hover:bg-surface/70"
+        className="flex shrink-0 items-center gap-2.5 whitespace-nowrap rounded-full py-1 pl-1 lg:pr-3 transition-colors hover:bg-surface/70"
       >
         <span
           className="flex h-7 w-7 items-center justify-center rounded-full bg-surface text-accent shadow-control"
@@ -142,8 +142,8 @@ export default function TopBar() {
         >
           <AudioLines size={15} strokeWidth={1.75} />
         </span>
-        <span className="font-display text-[15px] font-semibold tracking-[-0.02em] text-ink">Meeting Room</span>
-        <span className="hidden text-xs text-muted sm:inline">{todayLabel}</span>
+        <span className="hidden lg:inline font-display text-[15px] font-semibold tracking-[-0.02em] text-ink">Meeting Room</span>
+        <span className="hidden text-xs text-muted min-[1120px]:inline">{todayLabel}</span>
       </button>
 
       {/* 居中 Ciel 浮动胶囊导航条（带丝绒滑动高亮药丸指示器） */}
@@ -193,7 +193,7 @@ export default function TopBar() {
       </nav>
 
       {/* 右侧：全局录音胶囊 + 按需 ASR 胶囊 + 圆形工具按钮 */}
-      <div className="flex items-center gap-2">
+      <div className="flex min-w-0 items-center gap-2 [&>.mr-icon-btn]:shrink-0">
         {isRecordingActive && (
           <div
             role="status"
@@ -240,7 +240,7 @@ export default function TopBar() {
           </div>
         )}
 
-        {asr?.label && <span role="status" title={ui(asr.detail || "")} className="mr-chip px-3 py-1 text-xs">{asr.label.split(' · ').map(part => ui(part)).join(' · ')}</span>}
+        {asr?.label && <span role="status" title={ui(asr.detail || "")} className="mr-chip min-w-0 truncate px-3 py-1 text-xs">{asr.label.split(' · ').map(part => ui(part)).join(' · ')}</span>}
         {asr?.managed && (
           <button
             type="button"
@@ -284,7 +284,7 @@ export default function TopBar() {
                   : ui("引擎待机")}
             </span>
             {asr.running && asr.rssMB ? (
-              <span className="border-l border-rule pl-2 text-[11px] text-muted">{formatMem(asr.rssMB)}</span>
+              <span className="hidden whitespace-nowrap border-l border-rule pl-2 text-[11px] text-muted lg:inline">{formatMem(asr.rssMB)}</span>
             ) : null}
             {!asr.starting && !asrBusy && <Power size={12} className="opacity-65" />}
           </button>

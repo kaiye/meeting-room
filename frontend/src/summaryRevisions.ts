@@ -1,4 +1,4 @@
-import type { Comment } from './api'
+import type { Comment, Segment } from './api'
 
 // CommonMark refuses to close **bold** when the closer has a space before
 // it (`**标题: **`) or sits between CJK punctuation and a letter
@@ -115,8 +115,77 @@ function projectMarkdown(md: string): { plain: string; map: number[] } {
 
 const normWs = (s: string): string => s.replace(/\s+/g, ' ').trim()
 
-// Same occurrence rule as applySummaryMarks: take the anchored one, fall back
-// to the first when the anchor outruns the text.
+// New batches record the selected occurrences explicitly, even when every
+// extra match was unchecked. Older single corrections did not record a scope.
+// Transcript deletions are offered for the minutes, but require an explicit opt-in.
+export function additionalSummaryMatches(md: string, comments: Comment[]): Comment[] {
+  const extra: Comment[] = []
+  const singles = comments.filter(c => !c.applied && c.quote && !c.revisionGroupId && (
+    c.kind === 'rewrite' || (c.kind === 'delete' && c.target === 'transcript')
+  ))
+  if (!singles.length) return extra
+  const { plain } = projectMarkdown(normalizeBold(md))
+  for (const c of singles) {
+    // An explicit summary correction always wins. Don't guess between conflicting corrections.
+    if (comments.some(other => other !== c && !other.applied && other.kind !== 'comment' && other.quote === c.quote
+      && (other.target === 'summary' || c.target === 'transcript'))) continue
+    const quote = normWs(c.quote)
+    if (!quote) continue
+    const count = plain.split(quote).length - 1
+    const position = c.target === 'summary' ? Number(c.anchor?.split(':')[1] || 0) : -1
+    if (position >= count) continue
+    for (let n = 0; n < count; n++) {
+      if (n !== position) extra.push({ ...c, target: 'summary', anchor: 'occ:' + n })
+    }
+  }
+  return extra
+}
+
+export type BatchMatch = { key: string; target: 'transcript' | 'summary'; anchor: string; before: string; after: string }
+
+export function findBatchMatches(quote: string, originTarget: string, originAnchor: string,
+  segments: Segment[], summaryText: string, comments: Comment[]): BatchMatch[] {
+  const items: BatchMatch[] = []
+  if (!quote) return items
+  const used = new Set(comments.filter(c => c.quote === quote && c.kind !== 'comment' && (!c.applied || c.target === 'transcript')).map(c => c.anchor))
+  if (originAnchor) used.add(originAnchor)
+  const find = (target: BatchMatch['target'], text: string, segmentID?: number) => {
+    let n = 0
+    for (let i = text.indexOf(quote); i >= 0; i = text.indexOf(quote, i + quote.length), n++) {
+      const anchor = target === 'summary' ? 'occ:' + n : segmentAnchor(segmentID!, n)
+      if (used.has(anchor) || (!originAnchor && originTarget === target && !n)) continue
+      items.push({ key: anchor, target, anchor,
+        before: (i > 25 ? '…' : '') + text.slice(Math.max(0, i - 25), i),
+        after: text.slice(i + quote.length, i + quote.length + 25) + (i + quote.length + 25 < text.length ? '…' : ''),
+      })
+    }
+  }
+  find('summary', summaryText)
+  for (const s of segments) find('transcript', s.text, s.id)
+  return items
+}
+
+export function segmentAnchor(id: number, n: number) {
+  return 'seg:' + id + (n ? ':occ:' + n : '')
+}
+
+// Use the original segment for all offsets so replacement text containing
+// the same word does not get corrected twice.
+export function segmentPieces(text: string, hits: Comment[]): Array<string | Comment> {
+  const edits = hits.map(c => ({
+    c, at: locateOccurrence(text, c.quote, Number(c.anchor?.split(':occ:')[1] || 0)),
+  })).sort((a, b) => a.at - b.at)
+  const parts: Array<string | Comment> = []
+  let from = 0
+  for (const { c, at } of edits) {
+    if (at < from) continue
+    parts.push(text.slice(from, at), c)
+    from = at + c.quote.length
+  }
+  parts.push(text.slice(from))
+  return parts
+}
+
 function locateOccurrence(plain: string, needle: string, want: number): number {
   let idx = -1
   let from = 0
@@ -128,14 +197,46 @@ function locateOccurrence(plain: string, needle: string, want: number): number {
   return idx
 }
 
-// A partial delete can strand a list marker or half a bold pair.
-function tidyMarkdown(md: string): string {
-  return md
-    .split('\n')
-    .map((line) => ((line.split('**').length - 1) % 2 ? line.replace(/\*\*/g, '') : line))
-    .filter((line) => !/^\s*(?:[-*+]|#{1,6})\s*$/.test(line))
-    .join('\n')
-    .replace(/\n{3,}/g, '\n\n')
+// normalizeBold changes whitespace only. Restore offsets so a correction never
+// reflows other lines in the stored document (including fenced text).
+function sourceOffsets(original: string, normalized: string, map: number[]) {
+  if (original === normalized) return map
+  const offsets: number[] = []
+  let j = 0
+  for (let i = 0; i < normalized.length; i++) {
+    if (/\s/.test(normalized[i])) continue
+    while (j < original.length && /\s/.test(original[j])) j++
+    offsets[i] = j++
+  }
+  // The start/end of a trimmed selection are never whitespace.
+  return map.map(i => offsets[i])
+}
+
+function spliceRevision(md: string, start: number, end: number, replacement: string): string {
+  const from = md.lastIndexOf('\n', start - 1) + 1
+  const next = md.indexOf('\n', end)
+  const to = next < 0 ? md.length : next
+  let left = md.slice(from, start)
+  let right = md.slice(end, to)
+  const selected = md.slice(start, end)
+  // Only trim delimiters touching the selection. Cleaning the whole line
+  // could shift the source offsets of earlier edits or strip unrelated bold.
+  for (const marker of ['**', '__', '~~', '`']) {
+    const opens = left.endsWith(marker)
+    const closes = right.startsWith(marker)
+    if (opens && closes && !replacement) {
+      left = left.slice(0, -marker.length)
+      right = right.slice(marker.length)
+    } else if (opens !== closes && (selected.split(marker).length - 1) % 2) {
+      if (opens) left = left.slice(0, -marker.length)
+      if (closes) right = right.slice(marker.length)
+    }
+  }
+  const line = left + replacement + right
+  if (!replacement) {
+    if (/^\s*(?:[-*+]|#{1,6}|\d+\.)?\s*$/.test(line)) return md.slice(0, from) + md.slice(to + 1)
+  }
+  return md.slice(0, from) + line + md.slice(to)
 }
 
 // Fold the rewrite/delete revisions into the Markdown source. Returns the
@@ -143,12 +244,13 @@ function tidyMarkdown(md: string): string {
 // over a file that is quietly missing them.
 export function applySummaryRevisions(md: string, comments: Comment[]): { text: string; unapplied: Comment[] } {
   // Match the normalized source used by the on-screen Markdown renderer.
-  md = normalizeBold(md)
-  const { plain, map } = projectMarkdown(md)
+  const normalized = normalizeBold(md)
+  const { plain, map: projected } = projectMarkdown(normalized)
+  const map = sourceOffsets(md, normalized, projected)
   const edits: { start: number; end: number; text: string; comment: Comment }[] = []
   const unapplied: Comment[] = []
   for (const c of comments) {
-    if (c.target !== 'summary' || !c.quote) continue
+    if (c.applied || c.target !== 'summary' || !c.quote) continue
     if (c.kind !== 'rewrite' && c.kind !== 'delete') continue
     const needle = normWs(c.quote)
     if (!needle) continue
@@ -169,9 +271,9 @@ export function applySummaryRevisions(md: string, comments: Comment[]): { text: 
       unapplied.push(e.comment)
       continue
     }
-    out = out.slice(0, e.start) + e.text + out.slice(e.end)
+    out = spliceRevision(out, e.start, e.end, e.text)
     lastStart = e.start
   }
   // Never return partially redacted text when a revision could not be applied.
-  return { text: unapplied.length ? '' : tidyMarkdown(out), unapplied }
+  return { text: unapplied.length ? '' : out, unapplied }
 }

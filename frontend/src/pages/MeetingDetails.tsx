@@ -1,21 +1,18 @@
 import { desktopBridge } from '../desktopBridge'
 import { ui, useLanguage, locale } from '../i18n'
-// Meeting workspace — three panes: transcript | comments | AI summary.
-// Select text in the transcript or summary to attach a comment; commented
-// spans get an amber underline (click for a popover), all comments collect
-// in the middle pane, and regeneration folds them into the LLM prompt.
-// The bug icon on the summary pane reveals exactly what was sent to the LLM.
-import { AlertCircle, ArrowLeft, BookPlus, Bug, Check, ChevronDown, Copy, Download, FileText, Info, Loader2, MessageSquarePlus, MessagesSquare, Mic, Pencil, RefreshCw, Scissors, Send, Sparkles, Square, Strikethrough, Trash2, Upload, Wand2 } from 'lucide-react'
+// Transcript and summary selections share the revisions pane.
+import { AlertCircle, ArrowLeft, BookPlus, Bug, Check, CheckCheck, X, ChevronDown, Copy, Download, FileText, History, Info, Loader2, MessageSquarePlus, MessagesSquare, Mic, Pencil, RefreshCw, Scissors, Send, Sparkles, Square, Strikethrough, Trash2, Upload, Wand2 } from 'lucide-react'
 import { marked } from 'marked'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { api, fmtTs, onWSMessage, speakerColor, type Comment, type Job, type Meeting, type Segment, type Speaker, type Summary, type Template } from '../api'
 import { useApp } from '../App'
 import Modal from '../components/Modal'
+import RevisionDebugModal from '../components/RevisionDebugModal'
 import ParticipantPicker from '../components/ParticipantPicker'
 import SpeakerEnrollDialog from '../components/SpeakerEnrollDialog'
 import { recorder, useRecorder } from '../recorder'
-import { applySummaryRevisions, normalizeBold } from '../summaryRevisions'
+import { applySummaryRevisions, findBatchMatches, additionalSummaryMatches, normalizeBold, segmentAnchor, segmentPieces, type BatchMatch } from '../summaryRevisions'
 
 type SelInfo = { target: 'transcript' | 'summary'; quote: string; anchor: string; x: number; y: number }
 type DraftKind = 'rewrite' | 'comment'
@@ -92,8 +89,13 @@ function applySummaryMarks(el: HTMLElement, comments: Comment[]) {
 }
 
 export default function MeetingDetails() {
-  useLanguage()
   const { id } = useParams<{ id: string }>()
+  // A model request can outlive the current page. Isolate its state by meeting.
+  return id ? <MeetingWorkspace key={id} id={id} /> : null
+}
+
+function MeetingWorkspace({ id }: { id: string }) {
+  useLanguage()
   const navigate = useNavigate()
   const { refetchMeetings } = useApp()
   const [meeting, setMeeting] = useState<Meeting | null>(null)
@@ -147,9 +149,35 @@ export default function MeetingDetails() {
   const [glossOpen, setGlossOpen] = useState(false)
   const [glossText, setGlossText] = useState('')
   const [glossDone, setGlossDone] = useState('')
-  // Other exact occurrences of the text being rewritten, pre-checked so one
-  // dialog fixes them all; the user can uncheck individual ones.
-  type BatchMatch = { key: string; target: 'transcript' | 'summary'; anchor: string; before: string; after: string }
+  const [revisionsOpen, setRevisionsOpen] = useState(false)
+  const [revisionDebugOpen, setRevisionDebugOpen] = useState(false)
+  const [historyOpen, setHistoryOpen] = useState(false)
+  const applied = useMemo(() => comments.filter(c => c.applied), [comments])
+  const [mobilePane, setMobilePane] = useState<'summary' | 'transcript'>('summary')
+  const [applying, setApplying] = useState(false)
+  const [savingRevision, setSavingRevision] = useState(false)
+  const [applyError, setApplyError] = useState('')
+  const [matchOptions, setMatchOptions] = useState<Record<string, boolean>>({})
+  const pending = useMemo(() => comments.filter(c => !c.applied), [comments])
+  const extraMatches = useMemo(() => additionalSummaryMatches(summary?.content ?? '', pending), [summary?.content, pending])
+  const enabledExtras = useMemo(() => extraMatches.filter(c => matchOptions[c.id] ?? c.kind === 'rewrite'), [extraMatches, matchOptions])
+  const summaryMarks = useMemo(() => [...pending, ...enabledExtras], [pending, enabledExtras])
+  const closePaneRef = useRef<HTMLButtonElement>(null)
+  const paneButtonRef = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    if (!revisionsOpen || revisionDebugOpen) return
+    setSel(null)
+    setPopover(null)
+    closePaneRef.current?.focus()
+    const close = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !glossOpen) {
+        setRevisionsOpen(false)
+        paneButtonRef.current?.focus()
+      }
+    }
+    window.addEventListener('keydown', close)
+    return () => window.removeEventListener('keydown', close)
+  }, [revisionsOpen, glossOpen, revisionDebugOpen])
   const [batch, setBatch] = useState<BatchMatch[]>([])
   const [batchChecked, setBatchChecked] = useState<Set<string>>(new Set())
   const tplRef = useRef<HTMLDivElement>(null)
@@ -164,7 +192,6 @@ export default function MeetingDetails() {
   }
 
   const load = useCallback(async () => {
-    if (!id) return
     try {
       const d = await api<{ meeting: Meeting; job?: Job }>(`/meetings/${id}`)
       setMeeting(d.meeting)
@@ -239,11 +266,11 @@ export default function MeetingDetails() {
     // the toolbar shows the in-progress state.
     if (summary?.content) {
       el.innerHTML = marked.parse(normalizeBold(summary.content)) as string
-      applySummaryMarks(el, comments)
+      applySummaryMarks(el, summaryMarks)
     } else {
       el.innerHTML = ''
     }
-  }, [meeting?.id, summary?.status, summary?.content, comments])
+  }, [meeting?.id, summary?.status, summary?.content, summaryMarks])
 
   const seekTo = (ms: number) => {
     const el = audioRef.current
@@ -493,7 +520,10 @@ export default function MeetingDetails() {
       if (target === 'transcript') {
         const startEl = range.startContainer instanceof Element ? range.startContainer : range.startContainer.parentElement
         const segEl = startEl?.closest('[id^="seg-"]')
-        if (segEl) anchor = 'seg:' + segEl.id.slice(4)
+        const textEl = segEl?.querySelector<HTMLElement>('[data-segment-text]')
+        if (segEl && textEl?.contains(range.startContainer)) {
+          anchor = segmentAnchor(Number(segEl.id.slice(4)), occurrenceIndex(textEl, range, quote))
+        }
       } else if (articleRef.current) {
         anchor = 'occ:' + occurrenceIndex(articleRef.current, range, quote)
       }
@@ -502,65 +532,61 @@ export default function MeetingDetails() {
     }, 0)
   }
 
-  // Find every other exact occurrence of the quote across transcript and
-  // rendered summary (skipping spots already rewritten), with sentence
-  // context for the confirmation list.
-  const findBatchMatches = (quote: string, originTarget: string, originAnchor: string): BatchMatch[] => {
-    const items: BatchMatch[] = []
-    const ctx = (text: string, idx: number) => ({
-      before: (idx > 25 ? '…' : '') + text.slice(Math.max(0, idx - 25), idx),
-      after: text.slice(idx + quote.length, idx + quote.length + 25) + (idx + quote.length + 25 < text.length ? '…' : ''),
-    })
-    for (const s of segments) {
-      const idx = s.text.indexOf(quote)
-      if (idx < 0) continue
-      const anchor = `seg:${s.id}`
-      if (originTarget === 'transcript' && anchor === originAnchor) continue
-      if (comments.some((c) => c.kind === 'rewrite' && c.quote === quote && c.anchor === anchor)) continue
-      items.push({ key: anchor, target: 'transcript', anchor, ...ctx(s.text, idx) })
+  const applyRevisions = async () => {
+    if (applying || !pending.length || summary?.status !== 'completed') return
+    setApplyError('')
+    const { text, unapplied } = applySummaryRevisions(summary.content, summaryMarks)
+    // Submit blocked attempts too so that missing anchors and overlapping edits
+    // can be inspected. The server rejects them before any model call or write.
+    const extraMatches: Record<string, string[]> = {}
+    for (const c of enabledExtras) (extraMatches[c.id] ??= []).push(c.anchor)
+    setApplying(true)
+    try {
+      await api(`/meetings/${id}/summary/apply-revisions`, {
+        method: 'POST',
+        body: JSON.stringify({
+          original: summary.content, content: text, extraMatches,
+          unapplied: unapplied.map(c => c.id),
+          revisions: Object.fromEntries(pending.map(c => [c.id, c.body])),
+        }),
+      })
+      setPopover(null)
+      setSel(null)
+      setHistoryOpen(false)
+      await load()
+      setRevisionsOpen(false)
+    } catch (err: any) {
+      setApplyError(unapplied.length
+        ? ui("以下修订重叠或找不到原文，请检查后重试：") + unapplied.map(c => c.quote.slice(0, 24)).join('、')
+        : ui(err.message))
+    } finally {
+      setApplying(false)
     }
-    const range = document.createRange()
-    if (articleRef.current) range.selectNodeContents(articleRef.current)
-    const text = originalText(range.cloneContents())
-    let idx = text.indexOf(quote)
-    let n = 0
-    while (idx !== -1 && items.length < 30) {
-      const anchor = `occ:${n}`
-      const dup = comments.some((c) => c.kind === 'rewrite' && c.target === 'summary' && c.quote === quote && c.anchor === anchor)
-      if (!(originTarget === 'summary' && anchor === originAnchor) && !dup) {
-        items.push({ key: 's-' + anchor, target: 'summary', anchor, ...ctx(text, idx) })
-      }
-      n++
-      idx = text.indexOf(quote, idx + quote.length)
-    }
-    return items
   }
 
   const saveComment = async () => {
-    if (!commentDraft || !commentBody.trim()) return
+    if (savingRevision || !commentDraft || !commentBody.trim()) return
     if (commentDraft.kind === 'rewrite' && commentBody.trim() === commentDraft.quote) {
       setActionErr(ui("改写内容与原文相同"))
       return
     }
+    setSavingRevision(true)
     try {
-      const revisionGroupId = commentDraft.kind === 'rewrite' && batchChecked.size > 0 ? crypto.randomUUID() : ''
+      const matches = commentDraft.kind === 'rewrite'
+        ? batch.filter(m => batchChecked.has(m.key)).map(({ target, anchor }) => ({ target, anchor }))
+        : undefined
       await api(`/meetings/${id}/comments`, {
         method: 'POST',
-        body: JSON.stringify({ ...commentDraft, body: commentBody.trim(), revisionGroupId }),
+        body: JSON.stringify({ ...commentDraft, body: commentBody.trim(), matches }),
       })
-      // Batch: same rewrite for every other checked occurrence.
-      for (const m of batch.filter((b) => batchChecked.has(b.key))) {
-        await api(`/meetings/${id}/comments`, {
-          method: 'POST',
-          body: JSON.stringify({ target: m.target, kind: 'rewrite', quote: commentDraft.quote, body: commentBody.trim(), anchor: m.anchor, revisionGroupId }),
-        })
-      }
       setCommentDraft(null)
       setCommentBody('')
       setBatch([])
       setComments(await api<Comment[]>(`/meetings/${id}/comments`))
     } catch (e: any) {
       setActionErr(e.message)
+    } finally {
+      setSavingRevision(false)
     }
   }
 
@@ -568,6 +594,7 @@ export default function MeetingDetails() {
     try {
       await api(`/meetings/${id}/comments/${c.id}`, { method: 'DELETE' })
       setComments((prev) => prev.filter((x) => x.id !== c.id))
+      setEditing(prev => prev?.id === c.id ? null : prev)
       setPopover(null)
     } catch (e: any) {
       setActionErr(e.message)
@@ -576,6 +603,12 @@ export default function MeetingDetails() {
 
   const updateComment = async (cid: string, body: string) => {
     if (!body.trim()) return
+    const existing = comments.find(c => c.id === cid)
+    if (existing?.body === body.trim()) {
+      setEditing(null)
+      setPopover(null)
+      return
+    }
     try {
       const c = await api<Comment>(`/meetings/${id}/comments/${cid}`, { method: 'PUT', body: JSON.stringify({ body: body.trim() }) })
       setComments((prev) => prev.map((x) => (x.id === cid ? c : x)))
@@ -689,10 +722,12 @@ export default function MeetingDetails() {
   // Click a comment card -> scroll its target into view (centered) and
   // flash a one-off highlight.
   const locateComment = (c: Comment) => {
+    setRevisionsOpen(false)
+    if (c.target !== 'general') setMobilePane(c.target)
     if (c.target === 'summary') {
       const el = articleRef.current?.querySelector(`u[data-cid="${c.id}"]`) as HTMLElement | null
       if (!el) return
-      el.scrollIntoView({ block: 'center', behavior: 'smooth' })
+      requestAnimationFrame(() => el.scrollIntoView({ block: 'center', behavior: 'smooth' }))
       el.classList.add('bg-amber-200', 'transition-colors', 'duration-700')
       setTimeout(() => el.classList.remove('bg-amber-200'), 1600)
     } else if (c.target === 'transcript' && c.quote) {
@@ -703,26 +738,26 @@ export default function MeetingDetails() {
       }
       seg ??= segments.find((s) => s.text.includes(c.quote) || (c.quote.length > 8 && c.quote.includes(s.text)))
       if (!seg) return
-      document.getElementById(`seg-${seg.id}`)?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+      const target = document.getElementById(`seg-${seg.id}`)
+      requestAnimationFrame(() => target?.scrollIntoView({ block: 'center', behavior: 'smooth' }))
       setFlashSegId(seg.id)
       setTimeout(() => setFlashSegId(null), 1600)
     }
   }
 
   // Copies carry the rewrites: what you see (corrected) is what you paste.
-  const appliedSegText = (s: Segment): string => {
-    let text = s.text
-    for (const c of comments) {
-      if (c.target !== 'transcript' || !c.quote) continue
-      if (c.kind !== 'rewrite' && c.kind !== 'delete') continue
-      const applies = c.anchor.startsWith('seg:') ? c.anchor === `seg:${s.id}` : text.includes(c.quote)
-      if (applies) text = text.replace(c.quote, c.kind === 'delete' ? '' : c.body)
-    }
-    return text.trim()
-  }
+  const segmentHits = (s: Segment) => comments.filter(c => {
+    if (c.target !== 'transcript' || !c.quote) return false
+    if (c.anchor.startsWith('seg:')) return Number(c.anchor.split(':')[1]) === s.id
+    return s.text.includes(c.quote) || (c.quote.length > 8 && c.quote.includes(s.text))
+  })
+
+  const appliedSegText = (s: Segment): string =>
+    segmentPieces(s.text, segmentHits(s).filter(c => c.kind !== 'comment'))
+      .map(p => typeof p === 'string' ? p : p.kind === 'delete' ? '' : p.body).join('').trim()
 
   const appliedSummary = (): { text: string; unapplied: Comment[] } => {
-    const { text, unapplied } = applySummaryRevisions(summary?.content ?? '', comments)
+    const { text, unapplied } = applySummaryRevisions(summary?.content ?? '', summaryMarks)
     return { text: normalizeBold(text), unapplied }
   }
 
@@ -777,11 +812,7 @@ export default function MeetingDetails() {
   // Anchored comments only light up their own segment; legacy un-anchored
   // ones fall back to text matching.
   const renderSegText = (s: Segment) => {
-    const hits = comments.filter((c) => {
-      if (c.target !== 'transcript' || !c.quote) return false
-      if (c.anchor.startsWith('seg:')) return c.anchor === `seg:${s.id}`
-      return s.text.includes(c.quote) || (c.quote.length > 8 && c.quote.includes(s.text))
-    })
+    const hits = segmentHits(s)
     if (hits.length === 0) return s.text
 
     const openPop = (c: Comment) => (e: React.MouseEvent) => {
@@ -801,27 +832,14 @@ export default function MeetingDetails() {
       )
     }
 
-    // Apply ALL revisions on this line: split the text into plain pieces
-    // and marks, each comment consuming one occurrence of its quote
-    // (first-come-first-served on overlaps; unmatched ones are skipped).
-    const pieces: Array<string | Comment> = [s.text]
-    for (const c of hits) {
-      for (let i = 0; i < pieces.length; i++) {
-        const p = pieces[i]
-        if (typeof p !== 'string') continue
-        const idx = p.indexOf(c.quote)
-        if (idx < 0) continue
-        pieces.splice(i, 1, p.slice(0, idx), c, p.slice(idx + c.quote.length))
-        break
-      }
-    }
+    const pieces = segmentPieces(s.text, hits)
     return (
       <>
         {pieces.map((p, i) =>
           typeof p === 'string' ? (
             <span key={i}>{p}</span>
           ) : (
-            <u key={i} className={markClass(p.kind)} title={markTitle(p.kind)} onClick={openPop(p)}>
+            <u key={i} data-original={p.quote} className={markClass(p.kind)} title={markTitle(p.kind)} onClick={openPop(p)}>
               {p.kind === 'rewrite' ? p.body : p.quote}
             </u>
           ),
@@ -882,16 +900,129 @@ export default function MeetingDetails() {
 
   if (!meeting) return <div className="flex h-full items-center justify-center text-sm text-muted">{ui("加载中…")}</div>
 
-  const revisionGroups = new Map<string, Comment[]>()
-  for (const comment of comments) {
-    if (comment.kind !== 'rewrite' || !comment.revisionGroupId) continue
-    revisionGroups.set(comment.revisionGroupId, [...(revisionGroups.get(comment.revisionGroupId) ?? []), comment])
+  // Group within each section so a pending change never disappears into history.
+  const renderRevisions = (rows: Comment[]) => {
+    const revisionGroups = new Map<string, Comment[]>()
+    for (const comment of rows) {
+      if (comment.kind !== 'rewrite' || !comment.revisionGroupId) continue
+      const members = revisionGroups.get(comment.revisionGroupId)
+      if (members) members.push(comment)
+      else revisionGroups.set(comment.revisionGroupId, [comment])
+    }
+
+    for (const [key, members] of revisionGroups) {
+      if (members.length === 1) revisionGroups.delete(key)
+    }
+
+    return rows.map((c) => {
+      const extras = extraMatches.filter(m => m.id === c.id).length
+      const members = c.revisionGroupId ? revisionGroups.get(c.revisionGroupId) : undefined
+      const groupKey = (c.applied ? 'history:' : 'pending:') + c.revisionGroupId
+      const isGroupLeader = !!members && members[0].id === c.id
+      const expanded = !!members && expandedRevisionGroups.has(groupKey)
+      if (members && !isGroupLeader && !expanded) return null
+      return (
+        <div key={c.id}>
+          {members && isGroupLeader && (
+            <button
+              onClick={() => setExpandedRevisionGroups((prev) => {
+                const next = new Set(prev)
+                expanded ? next.delete(groupKey) : next.add(groupKey)
+                return next
+              })}
+              aria-expanded={expanded}
+              disabled={expanded && members.some(m => m.id === editing?.id)}
+              className={`relative mb-2 w-full text-left text-xs ${expanded ? '' : 'h-[76px]'}`}
+            >
+              {!expanded && members.length > 2 && <span aria-hidden className="absolute inset-x-2 bottom-0 h-[62px] rounded-md border border-warn-border/60 bg-warn-soft/70" />}
+              {!expanded && members.length > 1 && <span aria-hidden className="absolute inset-x-1 bottom-1 h-[66px] rounded-md border border-warn-border bg-warn-soft/90" />}
+              <span className={`relative flex w-full items-center gap-2 rounded-md border border-warn-border bg-surface px-2.5 text-warn shadow-control transition-transform hover:-translate-y-0.5 ${expanded ? 'py-2' : 'min-h-[66px] py-2'}`}>
+                <ChevronDown size={14} className={`shrink-0 transition-transform ${expanded ? '' : '-rotate-90'}`} />
+                <span className="shrink-0 font-medium">{ui("改写")}</span>
+                <span className="ml-auto rounded-full bg-warn-soft px-1.5 py-0.5 font-medium text-warn">×{members.length}</span>
+                {!expanded && <span className="absolute bottom-2 left-8 right-12 truncate text-[11px] text-warn">{members[0].quote} → {members[0].body}</span>}
+                {expanded && <span className="min-w-0 flex-1 truncate text-warn">{ui("展开")} {members.length} {ui("条修订")}</span>}
+              </span>
+            </button>
+          )}
+          {(!members || expanded) && <div
+            onClick={() => { if (c.quote && (!c.applied || c.target === 'transcript')) locateComment(c) }}
+            className={`group mb-2 rounded-md border border-rule-soft bg-surface-raised/85 px-3 py-2.5 break-words ${c.quote && (!c.applied || c.target === 'transcript') ? 'cursor-pointer hover:border-accent-border' : ''}`}
+            title={c.quote && (!c.applied || c.target === 'transcript') ? ui("点击定位到对应的内容") : undefined}
+          >
+            <div className="mb-1 flex items-center gap-1.5 whitespace-nowrap [&>span:not(.truncate)]:shrink-0">
+              <span
+                className={`rounded px-1 py-0.5 text-[10px] ${c.kind === 'rewrite' ? 'bg-warn-soft text-warn' : c.kind === 'comment' ? 'bg-accent-soft text-accent' : c.kind === 'delete' ? 'bg-danger-soft text-danger' : 'bg-paper text-ink-2'}`}
+              >
+                {c.kind === 'rewrite' ? ui("改写") : c.kind === 'comment' ? ui("评论") : c.kind === 'delete' ? ui("删除") : ui("备注")}
+              </span>
+              {c.quote && (
+                <span className="rounded bg-paper px-1.5 py-0.5 text-[10px] text-muted">{c.target === 'summary' ? ui("纪要") : ui("转录")}</span>
+              )}
+              <span className="max-w-12 truncate text-[10px] font-medium text-ink-2">{c.author || ui("参会者")}</span>
+              <span className="min-w-0 truncate text-[10px] text-muted" title={new Date(c.createdAt).toLocaleString(locale())}>{new Date(c.createdAt).toLocaleTimeString(locale(), { hour: '2-digit', minute: '2-digit', hour12: false })}</span>
+              <span className="ml-auto flex gap-0.5 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100">
+                {(!c.applied || c.kind === 'note' || c.kind === 'comment') && <button disabled={applying}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    setEditing({ id: c.id, body: c.body })
+                  }}
+                  className="rounded p-0.5 text-muted hover:bg-paper hover:text-ink"
+                >
+                  <Pencil size={12} />
+                </button>}
+                <button disabled={applying} title={c.applied ? ui("移除记录，已应用的纪要内容不变") : ui("删除")}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    deleteComment(c)
+                  }}
+                  className="rounded p-0.5 text-muted hover:bg-danger-soft hover:text-danger"
+                >
+                  <Trash2 size={12} />
+                </button>
+              </span>
+            </div>
+            {c.quote && (
+              <div className="mb-1 border-l-2 border-warn-border pl-2 text-[11px] leading-snug text-muted">
+                {c.quote.length > 60 ? c.quote.slice(0, 60) + '…' : c.quote}
+              </div>
+            )}
+            {extras > 0 && (
+              <label onClick={e => e.stopPropagation()} className="my-1.5 flex cursor-pointer items-center gap-1.5 text-[11px] text-ink-2">
+                <input type="checkbox" className="accent-accent" checked={matchOptions[c.id] ?? c.kind === 'rewrite'} disabled={applying}
+                  onChange={event => setMatchOptions({ ...matchOptions, [c.id]: event.target.checked })} />
+                {c.kind === 'delete' ? ui("同时删除纪要中 {0} 处相同内容", extras) : ui("同时改写纪要中另 {0} 处", extras)}
+              </label>
+            )}
+            {editing?.id === c.id ? (
+              <div onClick={(e) => e.stopPropagation()}>
+                <textarea
+                  autoFocus
+                  value={editing.body}
+                  onChange={(e) => setEditing({ id: c.id, body: e.target.value })}
+                  rows={2}
+                  className="mr-field resize-none px-2 py-1 text-xs"
+                />
+                <div className="mt-1 flex justify-end gap-1">
+                  <button onClick={() => setEditing(null)} className="rounded-full px-2.5 py-0.5 text-[11px] text-ink-2 hover:bg-paper">
+                    {ui("取消")} </button>
+                  <button onClick={() => updateComment(c.id, editing.body)} className="rounded-full bg-obsidian px-2.5 py-0.5 text-[11px] text-obsidian-ink hover:opacity-90">
+                    {ui("保存")} </button>
+                </div>
+              </div>
+            ) : (
+              <div className="text-xs leading-relaxed text-ink">{c.body}</div>
+            )}
+          </div>}
+        </div>
+      )
+    })
   }
 
   return (
-    <div className="flex h-full flex-col gap-3 px-5 pb-5 pt-1">
+    <div className="flex h-full flex-col gap-3 px-3 pb-5 pt-1 md:px-5">
       {/* Ciel 会议仪表头（白瓷浮条） */}
-      <div className="mr-porcelain-pane mr-page-in flex shrink-0 items-center gap-2.5 px-4 py-2.5">
+      <div className="mr-porcelain-pane mr-page-in flex shrink-0 items-center gap-1 px-2 py-2.5 sm:gap-2.5 sm:px-4">
         <button
           type="button"
           onClick={() => navigate('/history')}
@@ -968,7 +1099,13 @@ export default function MeetingDetails() {
         >
           <Bug size={13} />
         </button>
-        <div className="flex shrink-0 items-baseline gap-2.5 border-l border-rule-soft pl-4">
+        <button type="button" ref={paneButtonRef} aria-expanded={revisionsOpen} aria-controls="meeting-revisions"
+          onClick={() => setRevisionsOpen(!revisionsOpen)}
+          className="mr-btn-secondary h-8 shrink-0 gap-1.5 px-2.5 text-xs min-[1120px]:hidden">
+          <MessagesSquare size={14} className="text-accent" />
+          {ui("修订")}{pending.length > 0 && <span className="mr-tabular text-accent">{pending.length}</span>}
+        </button>
+        <div className="hidden shrink-0 items-baseline gap-2.5 border-l border-rule-soft pl-4 md:flex">
           {meeting.durationSeconds ? (
             <span className="mr-display-num text-[20px] leading-none text-ink">
               {Math.max(1, Math.round(meeting.durationSeconds / 60))}m
@@ -998,9 +1135,17 @@ export default function MeetingDetails() {
         </div>
       )}
 
-      <div className="flex min-h-0 flex-1 gap-3.5 overflow-hidden">
+      <div className="flex gap-2 md:hidden">
+        {(['transcript', 'summary'] as const).map(p => (
+          <button key={p} type="button" aria-pressed={mobilePane === p} onClick={() => setMobilePane(p)}
+            className={`flex-1 rounded-full py-1.5 text-sm ${mobilePane === p ? 'bg-accent-soft text-accent' : 'bg-surface text-muted'}`}>
+            {p === 'transcript' ? ui("转录") : ui("纪要")}
+          </button>
+        ))}
+      </div>
+      <div className="relative flex min-h-0 flex-1 gap-3.5 overflow-hidden">
         {/* LEFT: transcript porcelain card */}
-        <div className="mr-porcelain-pane mr-page-in flex w-full min-w-0 shrink-0 flex-col overflow-hidden md:w-[33%]">
+        <div className={`mr-porcelain-pane mr-page-in w-full min-w-0 shrink-0 flex-col overflow-hidden md:flex md:w-[33%] ${mobilePane === 'transcript' ? 'flex' : 'hidden'}`}>
           <div className="flex items-center gap-2 border-b border-rule-soft px-4 py-3">
             <span className="font-display text-[14px] font-semibold tracking-[-0.01em] text-ink">{ui("转录")}</span>
             {transcribing && (
@@ -1104,7 +1249,7 @@ export default function MeetingDetails() {
                     {s.speaker}
                   </button>
                 )}
-                <span className="text-[13.5px] leading-relaxed text-ink">{renderSegText(s)}</span>
+                <span data-segment-text className="min-w-0 break-words text-[13.5px] leading-relaxed text-ink">{renderSegText(s)}</span>
               </div>
             ))}
           </div>
@@ -1172,13 +1317,22 @@ export default function MeetingDetails() {
           )}
         </div>
 
-        {/* RIGHT (order-last): revisions porcelain card */}
-        <div className="mr-porcelain-pane mr-page-in mr-stagger-2 order-last hidden w-[268px] shrink-0 flex-col overflow-hidden lg:flex xl:w-[292px]">
-            <div className="flex items-center gap-1.5 border-b border-rule-soft px-4 py-3">
-              <MessagesSquare size={14} className="text-accent" />
+        {revisionsOpen && (
+          <button type="button" aria-label={ui("关闭修订面板")} onClick={() => setRevisionsOpen(false)}
+            className="absolute inset-0 z-10 rounded-lg bg-[var(--color-backdrop)] opacity-50 min-[1120px]:hidden" tabIndex={-1} />
+        )}
+        <aside id="meeting-revisions" aria-label={ui("修订")} className={`mr-porcelain-pane mr-page-in order-last shrink-0 flex-col overflow-hidden
+            min-[1120px]:flex min-[1120px]:w-[268px] xl:w-[292px]
+            ${revisionsOpen ? 'flex max-[1120px]:absolute max-[1120px]:inset-y-0 max-[1120px]:right-0 max-[1120px]:z-20 max-[1120px]:w-[min(352px,100%)] max-[1120px]:shadow-float' : 'hidden'}`}>
+            <div className="flex shrink-0 items-center gap-1.5 border-b border-rule-soft px-4 py-3">
+              <MessagesSquare size={14} className="shrink-0 text-accent" />
               <span className="text-sm font-semibold text-ink">{ui("修订")}</span>
-              {comments.length > 0 && <span className="mr-tabular text-xs text-muted">({comments.length})</span>}
-              <span className="ml-auto text-[11px] text-muted">{ui("划选文本改写或评论")}</span>
+              {pending.length > 0 && <span className="mr-tabular text-xs text-muted">({pending.length})</span>}
+              <span className="ml-auto" />
+              <button type="button" onClick={() => setRevisionDebugOpen(true)} title={ui("修订调试记录")} aria-label={ui("修订调试记录")}
+                className="mr-pane-btn h-7 w-7 p-0">
+                <Bug size={14} />
+              </button>
               <button
                 type="button"
                 onClick={openGlossary}
@@ -1186,108 +1340,49 @@ export default function MeetingDetails() {
                 title={ui("把「改写」类修订一键写入专属名词表")}
                 className="mr-pane-btn h-7 w-7 p-0"
               >
-                <BookPlus size={13} />
+                <BookPlus size={14} />
+              </button>
+              <button type="button" title={ui("应用修订")} aria-label={ui("应用修订")} aria-busy={applying}
+                onClick={applyRevisions}
+                disabled={!pending.length || summary?.status !== 'completed' || !summary.content || applying || !!editing || transcriptSettling}
+                className="mr-pane-btn h-7 w-7 p-0 enabled:bg-accent-soft enabled:text-accent enabled:hover:bg-accent-soft-hover">
+                {applying ? <Loader2 size={15} className="animate-spin" /> : <CheckCheck size={16} />}
+              </button>
+              <button type="button" ref={closePaneRef} title={ui("关闭修订面板")} aria-label={ui("关闭修订面板")}
+                className="mr-pane-btn h-7 w-7 p-0 min-[1120px]:hidden" onClick={() => { setRevisionsOpen(false); paneButtonRef.current?.focus() }}>
+                <X size={15} />
               </button>
             </div>
+            {applying && <div role="status" className="bg-accent-soft px-4 py-2 text-xs text-accent">{ui("正在应用修订…")}</div>}
+            {applyError && (
+              <div role="alert" className="flex items-start gap-1 bg-danger-soft px-3 py-2 text-xs text-danger">
+                <span className="min-w-0 flex-1 break-words">{applyError}</span>
+                <button type="button" aria-label={ui("关闭提示")} onClick={() => setApplyError('')}><X size={14} /></button>
+              </div>
+            )}
             <div className="custom-scrollbar min-h-0 flex-1 overflow-y-auto p-3">
               {comments.length === 0 && (
                 <div className="mt-10 px-4 text-center text-xs leading-relaxed text-muted">
                   <MessageSquarePlus size={20} strokeWidth={1.6} className="mx-auto mb-2 text-rule-strong" />
                   {ui("划选转录或纪要文本可「改写」(纠正原文)或「评论」;两者都会在生成纪要时作为上下文。")} </div>
               )}
-              {comments.map((c) => {
-                const members = c.revisionGroupId ? revisionGroups.get(c.revisionGroupId) : undefined
-                const isGroupLeader = !!members && members[0].id === c.id
-                const expanded = !!members && expandedRevisionGroups.has(c.revisionGroupId)
-                if (members && !isGroupLeader && !expanded) return null
-                return (
-                  <div key={c.id}>
-                    {members && isGroupLeader && (
-                      <button
-                        onClick={() => setExpandedRevisionGroups((prev) => {
-                          const next = new Set(prev)
-                          expanded ? next.delete(c.revisionGroupId) : next.add(c.revisionGroupId)
-                          return next
-                        })}
-                        aria-expanded={expanded}
-                        className={`relative mb-2 w-full text-left text-xs ${expanded ? '' : 'h-[76px]'}`}
-                      >
-                        {!expanded && members.length > 2 && <span aria-hidden className="absolute inset-x-2 bottom-0 h-[62px] rounded-md border border-warn-border/60 bg-warn-soft/70" />}
-                        {!expanded && members.length > 1 && <span aria-hidden className="absolute inset-x-1 bottom-1 h-[66px] rounded-md border border-warn-border bg-warn-soft/90" />}
-                        <span className={`relative flex w-full items-center gap-2 rounded-md border border-warn-border bg-surface px-2.5 text-warn shadow-control transition-transform hover:-translate-y-0.5 ${expanded ? 'py-2' : 'min-h-[66px] py-2'}`}>
-                          <ChevronDown size={14} className={`shrink-0 transition-transform ${expanded ? '' : '-rotate-90'}`} />
-                          <span className="font-medium">{ui("改写")}</span>
-                          <span className="ml-auto rounded-full bg-warn-soft px-1.5 py-0.5 font-medium text-warn">×{members.length}</span>
-                          {!expanded && <span className="absolute bottom-2 left-8 right-12 truncate text-[11px] text-warn">{members[0].quote} → {members[0].body}</span>}
-                          {expanded && <span className="min-w-0 flex-1 truncate text-warn">{ui("展开")} {members.length} {ui("条修订")}</span>}
-                        </span>
-                      </button>
-                    )}
-                    {(!members || expanded) && <div
-                  onClick={() => locateComment(c)}
-                  className={`group mb-2 rounded-md border border-rule-soft bg-surface-raised/85 px-3 py-2.5 ${c.quote ? 'cursor-pointer hover:border-accent-border' : ''}`}
-                  title={c.quote ? ui("点击定位到对应的内容") : undefined}
-                >
-                  <div className="mb-1 flex items-center gap-1.5">
-                    <span
-                      className={`rounded px-1 py-0.5 text-[10px] ${c.kind === 'rewrite' ? 'bg-warn-soft text-warn' : c.kind === 'comment' ? 'bg-accent-soft text-accent' : c.kind === 'delete' ? 'bg-danger-soft text-danger' : 'bg-paper text-ink-2'}`}
-                    >
-                      {c.kind === 'rewrite' ? ui("改写") : c.kind === 'comment' ? ui("评论") : c.kind === 'delete' ? ui("删除") : ui("备注")}
-                    </span>
-                    {c.quote && (
-                      <span className="rounded bg-paper px-1.5 py-0.5 text-[10px] text-muted">{c.target === 'summary' ? ui("纪要") : ui("转录")}</span>
-                    )}
-                    <span className="text-[10px] font-medium text-ink-2">{c.author || ui("参会者")}</span>
-                    <span className="text-[10px] text-muted">{new Date(c.createdAt).toLocaleString(locale())}</span>
-                    <span className="ml-auto flex gap-0.5 opacity-0 group-hover:opacity-100">
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          setEditing({ id: c.id, body: c.body })
-                        }}
-                        className="rounded p-0.5 text-muted hover:bg-paper hover:text-ink"
-                      >
-                        <Pencil size={12} />
-                      </button>
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          deleteComment(c)
-                        }}
-                        className="rounded p-0.5 text-muted hover:bg-danger-soft hover:text-danger"
-                      >
-                        <Trash2 size={12} />
-                      </button>
-                    </span>
+              {renderRevisions(pending)}
+              {applied.length > 0 && (
+                <div className={pending.length ? 'mt-3 border-t border-rule-soft pt-2' : ''}>
+                  <button type="button" aria-expanded={historyOpen} aria-controls="applied-revisions"
+                    disabled={historyOpen && applied.some(c => c.id === editing?.id)}
+                    onClick={() => setHistoryOpen(!historyOpen)}
+                    className="flex w-full items-center gap-2 rounded-md px-2 py-2 text-xs font-medium text-ink-2 hover:bg-paper hover:text-ink">
+                    <History size={14} className="text-muted" />
+                    {ui("已应用的修订")}
+                    <span className="mr-tabular rounded-full bg-paper px-1.5 text-[11px] text-muted">{applied.length}</span>
+                    <ChevronDown size={14} className={`ml-auto text-muted transition-transform ${historyOpen ? '' : '-rotate-90'}`} />
+                  </button>
+                  <div id="applied-revisions" hidden={!historyOpen} className="mt-2">
+                    {historyOpen && renderRevisions(applied)}
                   </div>
-                  {c.quote && (
-                    <div className="mb-1 border-l-2 border-warn-border pl-2 text-[11px] leading-snug text-muted">
-                      {c.quote.length > 60 ? c.quote.slice(0, 60) + '…' : c.quote}
-                    </div>
-                  )}
-                  {editing?.id === c.id ? (
-                    <div onClick={(e) => e.stopPropagation()}>
-                      <textarea
-                        autoFocus
-                        value={editing.body}
-                        onChange={(e) => setEditing({ id: c.id, body: e.target.value })}
-                        rows={2}
-                        className="mr-field resize-none px-2 py-1 text-xs"
-                      />
-                      <div className="mt-1 flex justify-end gap-1">
-                        <button onClick={() => setEditing(null)} className="rounded-full px-2.5 py-0.5 text-[11px] text-ink-2 hover:bg-paper">
-                          {ui("取消")} </button>
-                        <button onClick={() => updateComment(c.id, editing.body)} className="rounded-full bg-obsidian px-2.5 py-0.5 text-[11px] text-obsidian-ink hover:opacity-90">
-                          {ui("保存")} </button>
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="text-xs leading-relaxed text-ink">{c.body}</div>
-                  )}
-                    </div>}
-                  </div>
-                )
-              })}
+                </div>
+              )}
             </div>
             <div className="flex items-end gap-2 border-t border-rule-soft bg-surface-raised/60 p-3">
               <textarea
@@ -1314,11 +1409,11 @@ export default function MeetingDetails() {
                 <Send size={13} />
               </button>
             </div>
-          </div>
+        </aside>
 
         {/* MIDDLE: summary porcelain card */}
-        <div className="mr-porcelain-pane mr-page-in mr-stagger-1 flex min-w-0 flex-1 flex-col overflow-hidden">
-          <div className="flex items-center gap-2 border-b border-rule-soft px-5 py-2.5">
+        <div className={`mr-porcelain-pane mr-page-in mr-stagger-1 min-w-0 flex-1 flex-col overflow-hidden md:flex ${mobilePane === 'summary' ? 'flex' : 'hidden'}`}>
+          <div className="flex flex-wrap items-center gap-2 border-b border-rule-soft px-3 py-2.5 lg:px-5">
             <div ref={tplRef} className="relative">
               <button
                 type="button"
@@ -1394,7 +1489,7 @@ export default function MeetingDetails() {
                   <button
                     type="button"
                     onClick={generate}
-                    disabled={segments.length === 0 || transcriptSettling}
+                    disabled={applying || segments.length === 0 || transcriptSettling}
                     title={transcriptSettling ? ui("转录尚未完成，现在生成会缺失结尾") : ui("重新生成（会带上批注与词表）")}
                     className="mr-pane-btn h-8 w-8 p-0"
                   >
@@ -1405,7 +1500,7 @@ export default function MeetingDetails() {
                 <button
                   type="button"
                   onClick={generate}
-                  disabled={segments.length === 0 || transcriptSettling}
+                  disabled={applying || segments.length === 0 || transcriptSettling}
                   title={transcriptSettling ? ui("转录尚未完成") : undefined}
                   className="mr-btn-primary h-8 px-3.5 text-xs"
                 >
@@ -1448,17 +1543,20 @@ export default function MeetingDetails() {
       </div>
 
       {/* Floating actions at the text selection: rewrite or comment */}
-      {sel && (
+      {sel && !applying && (
         <div
+          onMouseDown={() => window.getSelection()?.removeAllRanges()}
           style={{ left: sel.x, top: sel.y - 6 }}
           className="fixed z-40 flex -translate-x-1/2 -translate-y-full overflow-hidden rounded-full bg-obsidian px-1 text-xs text-obsidian-ink shadow-float"
         >
           <button
             onMouseDown={(e) => {
               e.preventDefault()
-              const matches = findBatchMatches(sel.quote, sel.target, sel.anchor)
+              const range = document.createRange()
+              range.selectNodeContents(articleRef.current!)
+              const matches = findBatchMatches(sel.quote, sel.target, sel.anchor, segments, originalText(range.cloneContents()), [...comments, ...enabledExtras])
               setBatch(matches)
-              setBatchChecked(new Set())
+              setBatchChecked(new Set(matches.map(m => m.key)))
               setCommentDraft({ target: sel.target, kind: 'rewrite', quote: sel.quote, anchor: sel.anchor })
               setCommentBody(sel.quote)
               setSel(null)
@@ -1664,7 +1762,7 @@ export default function MeetingDetails() {
             <>
               <button onClick={() => setCommentDraft(null)} className="rounded-md px-4 py-2 text-sm text-gray-600 hover:bg-gray-100">
                 {ui("取消")} </button>
-              <button onClick={saveComment} disabled={!commentBody.trim()} className="rounded-md bg-blue-600 px-4 py-2 text-sm text-white hover:bg-blue-700 disabled:opacity-50">
+              <button onClick={saveComment} disabled={savingRevision || !commentBody.trim()} className="rounded-md bg-blue-600 px-4 py-2 text-sm text-white hover:bg-blue-700 disabled:opacity-50">
                 {commentDraft.kind === 'rewrite'
                   ? ui("保存改写{0}", batchChecked.size > 0 && batch.length > 0 ? ui("(共 {0} 处)", 1 + [...batchChecked].filter((k) => batch.some((b) => b.key === k)).length) : '')
                   : ui("保存评论")}
@@ -1690,7 +1788,7 @@ export default function MeetingDetails() {
           {commentDraft.kind === 'rewrite' && batch.length > 0 && (
             <div className="mt-3">
               <div className="mb-1 flex items-center text-xs font-medium text-gray-500">
-                {ui("转录/纪要中还有")} {batch.length} {ui("处相同内容，可勾选一并改写")} <button
+                {ui("转录/纪要中还有")} {batch.length} {ui("处相同内容，取消勾选可保留原文")} <button
                   onClick={() =>
                     setBatchChecked((prev) => (prev.size === batch.length ? new Set() : new Set(batch.map((m) => m.key))))
                   }
@@ -1733,6 +1831,10 @@ export default function MeetingDetails() {
               : ui("评论不改变原文显示(蓝色下划线标识),生成纪要时作为参考上下文,不会写入名词表。")}
           </p>
         </Modal>
+      )}
+
+      {revisionDebugOpen && (
+        <RevisionDebugModal meetingId={id} applying={applying} onClose={() => setRevisionDebugOpen(false)} />
       )}
 
       {tDebugOpen && (

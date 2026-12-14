@@ -28,6 +28,7 @@ export type Comment = {
   author: string
   anchor: string
   revisionGroupId: string
+  applied?: boolean
   createdAt: string
 }
 

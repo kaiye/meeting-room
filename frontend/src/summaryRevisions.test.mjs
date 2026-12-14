@@ -9,7 +9,7 @@ const source = readFileSync(new URL('./summaryRevisions.ts', import.meta.url), '
 const { outputText } = ts.transpileModule(source, {
   compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.ESNext },
 })
-const { applySummaryRevisions } = await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`)
+const { applySummaryRevisions, findBatchMatches, additionalSummaryMatches, segmentPieces } = await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`)
 
 const revision = (kind, quote, body = '', anchor = 'occ:0') => ({
   id: `${kind}:${quote}`, target: 'summary', kind, quote, body, anchor,
@@ -39,6 +39,53 @@ test('deletion matches the same normalized bold text shown on screen', () => {
   const result = applySummaryRevisions('**项目：**完成', [revision('delete', '项目： 完成')])
   assert.equal(result.unapplied.length, 0)
   assert.doesNotMatch(result.text, /项目|完成/)
+})
+
+test('the original UATS correction also covers later Markdown matches, with an opt-out', () => {
+  const md = '目前 QA 会在 UATS 平台测试。\n\n由 **UATS** 执行。'
+  const first = revision('rewrite', 'UATS', 'UI Test')
+  const extras = additionalSummaryMatches(md, [first])
+  assert.deepEqual(extras.map(c => c.anchor), ['occ:1'])
+  assert.equal(applySummaryRevisions(md, [first, ...extras]).text, '目前 QA 会在 UI Test 平台测试。\n\n由 **UI Test** 执行。')
+  assert.deepEqual(additionalSummaryMatches(md, [{ ...first, revisionGroupId: 'explicit' }]), [])
+  assert.deepEqual(additionalSummaryMatches(md, [{ ...first, applied: true }]), [])
+  assert.equal(applySummaryRevisions(md, [{ ...first, applied: true }]).text, md)
+})
+
+test('transcript edits respect explicit scope and only offer exact matches in the summary', () => {
+  const md = '由 **UATS** 执行。'
+  const transcript = { ...revision('rewrite', 'UATS', 'UI Test', 'seg:7'), target: 'transcript' }
+  assert.equal(applySummaryRevisions(md, additionalSummaryMatches(md, [transcript])).text, '由 **UI Test** 执行。')
+  assert.deepEqual(additionalSummaryMatches(md, [{ ...transcript, revisionGroupId: 'opt-out' }]), [])
+  const deletion = { ...transcript, kind: 'delete', body: '删除' }
+  assert.equal(applySummaryRevisions(md, [deletion]).text, md)
+  assert.equal(applySummaryRevisions(md, additionalSummaryMatches(md, [deletion])).text, '由  执行。')
+  assert.deepEqual(additionalSummaryMatches('其他内容', [deletion]), [])
+})
+
+test('batch matches include every occurrence in one segment and are not capped at 30', () => {
+  const segments = [{ id: 7, text: 'UATS 和 UATS' }, { id: 8, text: 'UATS '.repeat(32) }]
+  const matches = findBatchMatches('UATS', 'summary', 'occ:1', segments, 'UATS 和 UATS', [])
+  assert.equal(matches.length, 35)
+  assert.deepEqual(matches.slice(0, 3).map(m => m.anchor), ['occ:0', 'seg:7', 'seg:7:occ:1'])
+  const edit = revision('rewrite', 'UATS', 'UI Test', 'seg:7:occ:1')
+  assert.deepEqual(segmentPieces(segments[0].text, [edit]), ['UATS 和 ', edit, ''])
+})
+
+test('changing one line preserves unrelated Markdown, whitespace, and code', () => {
+  const prefix = '**标签：**原样保留\n\n\n```text\n  **\n*\n```\n'
+  const result = applySummaryRevisions(prefix + '- **旧项**\nUATS', [
+    revision('delete', '旧项'), revision('rewrite', 'UATS', 'UI Test'),
+  ])
+  assert.equal(result.text, prefix + 'UI Test')
+})
+
+test('revisions across emphasized labels leave adjacent formatting and earlier edits intact', () => {
+  const md = '**UATS** 和 **原时间**：下午'
+  const time = revision('rewrite', '原时间：下午', '时间：上午')
+  const result = applySummaryRevisions(md, [revision('rewrite', 'UATS', 'UI Test'), time])
+  assert.equal(result.text, '**UI Test** 和 时间：上午')
+  assert.equal(applySummaryRevisions(md, [revision('delete', '原时间：下午')]).text, '**UATS** 和 ')
 })
 
 test('missing quotes are reported', () => {
