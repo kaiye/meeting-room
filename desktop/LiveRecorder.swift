@@ -103,15 +103,16 @@ final class LiveRecorder {
                         }
                         try await ws.send(.data(data))
                     }
-                    self.stop()
-                    try await ws.send(.string("{\"type\":\"stop\"}"))
-                    let stopped = try await self.response(from: ws)
-                    guard stopped["type"] as? String == "stopped" else {
-                        throw Failure(desktopText("The server did not confirm the end of the recording.", "服务未确认录音结束"))
-                    }
-                    self.finish()
                 } catch {
                     self.finish(error: desktopText("The recording server disconnected. Check the saved recording.", "与录音服务的连接中断，请检查已保存的录音"))
+                    return
+                }
+                self.stop()
+                do {
+                    try await self.requestStop(on: ws, at: url, meetingID: id)
+                    self.finish()
+                } catch {
+                    self.finish(error: error.localizedDescription)
                 }
             }
             emitState()
@@ -174,6 +175,43 @@ final class LiveRecorder {
             throw Failure(desktopText("Unexpected response from the recording server.", "录音服务返回了无法识别的响应"))
         }
         return object
+    }
+
+    func requestStop(on socket: URLSessionWebSocketTask, at liveURL: URL, meetingID: String) async throws {
+        let unconfirmed = Failure(desktopText("Could not confirm that recording ended. Check the meeting details.",
+                                              "未能确认录音已结束，请在会议详情中检查录音"))
+        let reply: [String: Any]
+        do {
+            try await socket.send(.string("{\"type\":\"stop\"}"))
+            reply = try await response(from: socket)
+        } catch {
+            // The server can hand off the audio and close before the final reply arrives.
+            // Only reconcile after every audio frame has been sent.
+            guard await Self.stopAccepted(at: liveURL, meetingID: meetingID) else { throw unconfirmed }
+            return
+        }
+        guard reply["type"] as? String == "stopped", reply["meetingId"] as? String == meetingID else {
+            if let message = reply["error"] as? String, !message.isEmpty { throw Failure(message) }
+            throw unconfirmed
+        }
+    }
+
+    static func stopAccepted(at liveURL: URL, meetingID: String, session: URLSession = .shared) async -> Bool {
+        guard var endpoint = URLComponents(url: liveURL, resolvingAgainstBaseURL: false) else { return false }
+        endpoint.scheme = liveURL.scheme == "wss" ? "https" : "http"
+        guard let base = endpoint.url?.deletingLastPathComponent() else { return false }
+        let url = base.appendingPathComponent("meetings").appendingPathComponent(meetingID)
+        let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 2)
+        guard let (data, response) = try? await session.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let result = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let meeting = result["meeting"] as? [String: Any],
+              meeting["id"] as? String == meetingID else { return false }
+        switch meeting["status"] as? String {
+        case "recording": return meeting["liveState"] as? String == "finalizing"
+        case "completed": return meeting["hasAudio"] as? Bool == true
+        default: return false
+        }
     }
 
     private func reset() {
