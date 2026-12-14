@@ -42,12 +42,13 @@ type Server struct {
 	// process that owned it died", and nothing stops a second instance from
 	// opening the same data dir — so the manual stop below consults this
 	// map, which only ever answers for the process that owns the socket.
-	runtimeMu     sync.Mutex
-	modelMu       sync.Mutex
-	downloads     map[string]downloadStatus
-	liveMu        sync.Mutex
-	liveActive    map[string]bool
-	liveStreaming map[string]bool
+	runtimeMu         sync.Mutex
+	modelMu           sync.Mutex
+	applyingRevisions sync.Map // meeting ID -> in-flight request
+	downloads         map[string]downloadStatus
+	liveMu            sync.Mutex
+	liveActive        map[string]bool
+	liveStreaming     map[string]bool
 }
 
 func NewServer(cfg config.Config, st *store.Store, hub *ws.Hub, asrMgr *asr.Manager) *Server {
@@ -77,11 +78,13 @@ func (s *Server) Router() *mux.Router {
 	v1.HandleFunc("/meetings/{id}/audio/truncate", s.truncateMeetingAudio).Methods(http.MethodPost)
 	v1.HandleFunc("/meetings/{id}/transcribe-debug", s.listTranscribeDebug).Methods(http.MethodGet)
 	v1.HandleFunc("/meetings/{id}/summary-debug", s.listSummaryDebug).Methods(http.MethodGet)
+	v1.HandleFunc("/meetings/{id}/revision-debug", s.listRevisionDebug).Methods(http.MethodGet)
 	v1.HandleFunc("/meetings/{id}/summarize/cancel", s.cancelSummarize).Methods(http.MethodPost)
 	v1.HandleFunc("/meetings/{id}/recording/stop", s.stopStuckRecording).Methods(http.MethodPost)
 	v1.HandleFunc("/meetings/{id}/retranscribe", s.retranscribe).Methods(http.MethodPost)
 	v1.HandleFunc("/meetings/{id}/summarize", s.generateSummary).Methods(http.MethodPost)
 	v1.HandleFunc("/meetings/{id}/summary", s.getSummary).Methods(http.MethodGet)
+	v1.HandleFunc("/meetings/{id}/summary/apply-revisions", s.applyRevisions).Methods(http.MethodPost)
 	v1.HandleFunc("/meetings/{id}/summary-prompt", s.updateSummaryPrompt).Methods(http.MethodPut)
 	v1.HandleFunc("/meetings/{id}/comments", s.listComments).Methods(http.MethodGet)
 	v1.HandleFunc("/meetings/{id}/comments", s.addComment).Methods(http.MethodPost)

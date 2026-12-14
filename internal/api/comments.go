@@ -9,6 +9,7 @@ import (
 	"github.com/gorilla/mux"
 
 	"github.com/kaiye/meeting-room/internal/jobs"
+	"github.com/kaiye/meeting-room/internal/store"
 )
 
 // Comments turn "chat with the summarizer" into structured feedback: users
@@ -35,12 +36,13 @@ func (s *Server) listComments(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) addComment(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Target string `json:"target"`
-		Kind   string `json:"kind"`
-		Quote  string `json:"quote"`
-		Body   string `json:"body"`
-		Anchor string `json:"anchor"`
-		RevisionGroupID string `json:"revisionGroupId"`
+		Target          string                `json:"target"`
+		Kind            string                `json:"kind"`
+		Quote           string                `json:"quote"`
+		Body            string                `json:"body"`
+		Anchor          string                `json:"anchor"`
+		RevisionGroupID string                `json:"revisionGroupId"`
+		Matches         []store.RevisionMatch `json:"matches"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || strings.TrimSpace(body.Body) == "" {
 		writeError(w, http.StatusBadRequest, "内容不能为空")
@@ -57,8 +59,28 @@ func (s *Server) addComment(w http.ResponseWriter, r *http.Request) {
 	if len(body.Anchor) > 64 {
 		body.Anchor = ""
 	}
+	if body.Kind == "rewrite" && body.Matches != nil {
+		matches := append([]store.RevisionMatch{{Target: body.Target, Anchor: body.Anchor}}, body.Matches...)
+		seen := make(map[store.RevisionMatch]bool)
+		for _, m := range matches {
+			if seen[m] || len(m.Anchor) > 64 || (m.Target != "summary" && m.Target != "transcript") {
+				writeError(w, http.StatusBadRequest, "Invalid revision match")
+				return
+			}
+			seen[m] = true
+		}
+		c, err := s.st.AddRewrites(r.Context(), mux.Vars(r)["id"], strings.TrimSpace(body.Quote), strings.TrimSpace(body.Body), commentAuthor, matches)
+		if err != nil {
+			writeStoreError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, c)
+		return
+	}
 	body.RevisionGroupID = strings.TrimSpace(body.RevisionGroupID)
-	if len(body.RevisionGroupID) > 64 { body.RevisionGroupID = "" }
+	if len(body.RevisionGroupID) > 64 {
+		body.RevisionGroupID = ""
+	}
 	c, err := s.st.AddComment(r.Context(), mux.Vars(r)["id"], body.Target, body.Kind,
 		strings.TrimSpace(body.Quote), strings.TrimSpace(body.Body), commentAuthor, body.Anchor, body.RevisionGroupID)
 	if err != nil {

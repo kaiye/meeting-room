@@ -5,9 +5,8 @@ import (
 	"time"
 )
 
-// TranscribeDebug is one recorded transcription request (endpoint + fields
-// + outcome), kept so users can verify exactly what was sent.
-type TranscribeDebug struct {
+// DebugEntry is one local request log entry. Info is JSON specific to the operation.
+type DebugEntry struct {
 	ID        int64     `db:"id" json:"id"`
 	MeetingID string    `db:"meeting_id" json:"-"`
 	Info      string    `db:"info" json:"info"`
@@ -27,8 +26,8 @@ func (s *Store) AddTranscribeDebug(ctx context.Context, meetingID, info string) 
 	return err
 }
 
-func (s *Store) ListTranscribeDebug(ctx context.Context, meetingID string) ([]TranscribeDebug, error) {
-	ds := []TranscribeDebug{}
+func (s *Store) ListTranscribeDebug(ctx context.Context, meetingID string) ([]DebugEntry, error) {
+	ds := []DebugEntry{}
 	err := s.db.SelectContext(ctx, &ds, `
 		SELECT * FROM transcribe_debug WHERE meeting_id = $1 ORDER BY id DESC LIMIT 100`, meetingID)
 	return ds, err
@@ -47,9 +46,21 @@ func (s *Store) AddSummaryDebug(ctx context.Context, meetingID, info string) err
 	return err
 }
 
-func (s *Store) ListSummaryDebug(ctx context.Context, meetingID string) ([]TranscribeDebug, error) {
-	ds := []TranscribeDebug{}
+func (s *Store) ListSummaryDebug(ctx context.Context, meetingID string) ([]DebugEntry, error) {
+	ds := []DebugEntry{}
 	err := s.db.SelectContext(ctx, &ds, `
 		SELECT * FROM summary_debug WHERE meeting_id = $1 ORDER BY id DESC LIMIT 50`, meetingID)
+	return ds, err
+}
+
+// The database retains the last 50 attempts per meeting, including failures.
+func (s *Store) AddRevisionDebug(ctx context.Context, meetingID, info string) error {
+	_, err := s.db.ExecContext(ctx, "INSERT INTO revision_debug (meeting_id, info) VALUES (?, ?)", meetingID, info)
+	return err
+}
+
+func (s *Store) ListRevisionDebug(ctx context.Context, meetingID string) ([]DebugEntry, error) {
+	ds := []DebugEntry{}
+	err := s.db.SelectContext(ctx, &ds, "SELECT * FROM revision_debug WHERE meeting_id = ? ORDER BY id DESC LIMIT 50", meetingID)
 	return ds, err
 }

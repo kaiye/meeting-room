@@ -40,8 +40,8 @@ func TestMigrateIsIdempotent(t *testing.T) {
 	if err := st.db.GetContext(ctx, &n, `SELECT count(*) FROM schema_migrations`); err != nil {
 		t.Fatal(err)
 	}
-	if n != 4 {
-		t.Errorf("schema_migrations has %d rows, want 4", n)
+	if n != 6 {
+		t.Errorf("schema_migrations has %d rows, want 6", n)
 	}
 }
 
@@ -69,10 +69,13 @@ func TestDeleteMeetingCascades(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	if err := st.AddRevisionDebug(ctx, m.ID, "{}"); err != nil {
+		t.Fatal(err)
+	}
 	if err := st.DeleteMeeting(ctx, m.ID); err != nil {
 		t.Fatal(err)
 	}
-	for _, table := range []string{"transcript_segments", "meeting_comments", "jobs"} {
+	for _, table := range []string{"transcript_segments", "meeting_comments", "jobs", "revision_debug"} {
 		var n int
 		if err := st.db.GetContext(ctx, &n,
 			`SELECT count(*) FROM `+table+` WHERE meeting_id = ?`, m.ID); err != nil {
@@ -212,5 +215,38 @@ func TestEarlySummaryFailureEndsGeneratingState(t *testing.T) {
 	}
 	if summary.Status != "failed" || summary.Error == nil || *summary.Error != context.Canceled.Error() {
 		t.Fatal("summary did not reflect failed job")
+	}
+}
+
+func TestRevisionDebugRetention(t *testing.T) {
+	ctx := context.Background()
+	st := testStore(t)
+	a, err := st.CreateMeeting(ctx, "A", "en", "", "live")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := st.CreateMeeting(ctx, "B", "en", "", "live")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AddRevisionDebug(ctx, b.ID, "other"); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 52; i++ {
+		if err := st.AddRevisionDebug(ctx, a.ID, "record"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := st.ListRevisionDebug(ctx, a.ID)
+	if err != nil || len(rows) != 50 || rows[0].ID <= rows[49].ID {
+		t.Fatalf("expected newest 50 records in descending order, got %d: %v", len(rows), err)
+	}
+	var count int
+	if err := st.db.GetContext(ctx, &count, "SELECT count(*) FROM revision_debug"); err != nil || count != 51 {
+		t.Fatalf("expected 51 retained records, got %d: %v", count, err)
+	}
+	other, err := st.ListRevisionDebug(ctx, b.ID)
+	if err != nil || len(other) != 1 || other[0].Info != "other" {
+		t.Fatal("logs are not isolated by meeting")
 	}
 }
