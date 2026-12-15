@@ -4,6 +4,7 @@ import { Loader2, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { api, type Settings, type Template } from '../api'
 import Modal from './Modal'
+import AboutSettings from './AboutSettings'
 import { useSlidingIndicator } from './useSlidingIndicator'
 
 type Section = {
@@ -23,7 +24,7 @@ type FullTemplate = Template & { prompt: string; builtin: boolean }
 export default function SettingsModal({ onClose }: { onClose: () => void }) {
   const language = useLanguage()
   const tr = (english: string, chinese: string) => language === 'zh' ? chinese : english
-  const [tab, setTab] = useState<'transcribe' | 'summary' | 'context' | 'templates' | 'calendar' | 'storage'>('transcribe')
+  const [tab, setTab] = useState<'transcribe' | 'summary' | 'context' | 'templates' | 'calendar' | 'storage' | 'about'>('transcribe')
   const tabSlider = useSlidingIndicator(tab, language)
   const [calendarUrl, setCalendarUrl] = useState('')
   const [transcribe, setTranscribe] = useState<Section>(empty)
@@ -438,7 +439,7 @@ export default function SettingsModal({ onClose }: { onClose: () => void }) {
       onClose={onClose}
       wide
       footer={
-        tab === 'storage' ? undefined : tab === 'templates' ? (
+        tab === 'storage' || tab === 'about' ? undefined : tab === 'templates' ? (
           editing ? (
             <>
               <button type="button" onClick={() => setEditing(null)} className="mr-btn-secondary">
@@ -463,7 +464,7 @@ export default function SettingsModal({ onClose }: { onClose: () => void }) {
         )
       }
     >
-      <div ref={tabSlider.containerRef} className="mr-seg-dock mb-4 gap-0.5">
+      <div ref={tabSlider.containerRef} className="mr-seg-dock mb-4 max-w-full gap-0.5 overflow-x-auto">
         <span
           aria-hidden="true"
           className="mr-seg-indicator"
@@ -481,6 +482,7 @@ export default function SettingsModal({ onClose }: { onClose: () => void }) {
             ['templates', tr("Templates", "纪要模板")],
             ['calendar', tr("Calendar", "日历")],
             ...(desktopBridge ? [['storage', tr('Storage', '存储')] as const] : []),
+            ['about', tr('About', '关于')],
           ] as const
         ).map(([k, label]) => (
           <button
@@ -492,7 +494,7 @@ export default function SettingsModal({ onClose }: { onClose: () => void }) {
               setHint('')
               setEditing(null)
             }}
-            className={`mr-seg-btn h-8 px-3.5 text-xs ${tab === k ? 'text-accent' : 'text-ink-2 hover:text-ink'}`}
+            className={`mr-seg-btn h-8 shrink-0 px-2.5 text-xs ${tab === k ? 'text-accent' : 'text-ink-2 hover:text-ink'}`}
           >
             {label}
           </button>
@@ -502,6 +504,7 @@ export default function SettingsModal({ onClose }: { onClose: () => void }) {
       <div key={tab} className="mr-tab-in custom-scrollbar max-h-[60vh] overflow-y-auto pr-1">
         {tab === 'transcribe' && sectionForm('transcribe')}
         {tab === 'summary' && sectionForm('summary')}
+        {tab === 'about' && <AboutSettings />}
         {tab === 'storage' && (
           <div className="space-y-3 text-sm">
             <div className="font-medium">{tr('Meeting data folder', '会议数据目录')}</div>
