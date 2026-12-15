@@ -10,7 +10,7 @@ Record a meeting or import an audio file, review a timestamped transcript by spe
 
 Requires macOS 15 or later. Open the DMG, drag **Meeting Room** into **Applications**, then launch it. The current release is ad-hoc signed and has not been notarized by Apple. If macOS blocks the first launch, open **System Settings → Privacy & Security → Open Anyway** after trying to open the app.
 
-The 0.2.1 installer is about 23 MB and includes FFmpeg and the web server. You can use a remote provider immediately with your credentials. The first local model download also installs the shared inference runtime (about 327 MB). The app handles both downloads without a separate Python or Homebrew installation.
+The 0.2.2 installer is about 23 MB and includes FFmpeg and the web server. You can use a remote provider immediately with your credentials. The first local model download also installs the shared inference runtime (about 327 MB). The app handles both downloads without a separate Python or Homebrew installation.
 
 **Upgrading from 0.2.0 or earlier?** Quit Meeting Room and replace the app in Applications with the one from the DMG. Starting with 0.2.1, **Settings → About** shows the version, release notes and update controls. The desktop app checks GitHub daily by default without a login. You can enable automatic downloads and installation on quit. Updates wait for recordings and processing tasks to finish. Your meeting library and downloaded models stay in place.
 
@@ -32,7 +32,10 @@ Choose **Apply revisions** to update the current notes. Corrections and deletion
 
 ## Meeting context and data
 
-- Add a participant’s name, nicknames, and voice sample under **Members** to help identify speakers. Use the **Glossary** for terminology and common mistranscriptions.
+- Add or remove participants in the live transcript header, even while paused. Changes save automatically. The next request uses the selected members’ available voiceprints and leaves earlier segments unchanged. Select **ⓘ** to edit the context used for notes and AI titles.
+- Select a speaker label and confirm the name to add that person to the meeting. Each member keeps up to five distinct samples from your most recent annotations. Use a clear 2–10 second clip with one speaker. If a clip is too short, mostly silent or distorted, choose **Label only**. **Voiceprints** shows usable samples and why others were filtered. Select the status to review or delete individual clips. Only members with usable samples get a fingerprint icon. Manage terminology in the **Glossary**.
+- Local transcription caches CAM++ voiceprints on the device and combines usable samples, giving more weight to annotations from this meeting. Suspected overlap reduces a sample’s weight when clearer speech is available. Compatible remote diarization services receive one clip per selected speaker, prioritizing clear speech, then this meeting and audio quality. The app keeps the vectors on your device.
+- Local transcription requires a similarity score above 0.36 to assign a name. Weak or ambiguous matches keep a letter such as A, B or C. Letters only identify speakers within one audio chunk. Open **View transcription requests** in a meeting to see the candidates, combined sample counts, skipped references, scores and matching decisions.
 - Subscribe to an iCal (.ics) calendar in **Settings → Calendar** to start from a scheduled meeting. Built-in notes templates follow the interface language, and you can create templates with your own prompts.
 - The desktop app stores the meeting database and recordings in `~/Library/Application Support/Meeting Room`. In **Settings → Storage**, choose a new location and relaunch to copy the database, recordings and voice samples. The old folder is kept as a backup. Source deployments use `./data/` by default. A remote transcription provider receives audio, and the configured summary provider receives transcript and meeting context. For local processing of both, use a local transcription model and a locally hosted chat service.
 
