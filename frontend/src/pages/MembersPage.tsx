@@ -6,6 +6,8 @@ import { Check, Loader2, Merge, Pencil, Play, Plus, Search, Square, Trash2, X } 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api, type Speaker } from '../api'
 import Modal from '../components/Modal'
+import VoiceprintSamples from '../components/VoiceprintSamples'
+import { sampleReason, sampleStatus } from '../voiceprint'
 
 type Draft = { id: string; name: string; aliases: string; email: string }
 
@@ -15,6 +17,7 @@ export default function MembersPage() {
   const [search, setSearch] = useState('')
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [editing, setEditing] = useState<Draft | null>(null)
+  const [sampleOwner, setSampleOwner] = useState<Speaker | null>(null)
   const [mergeOpen, setMergeOpen] = useState(false)
   const [mergeTarget, setMergeTarget] = useState('')
   const [busy, setBusy] = useState(false)
@@ -22,17 +25,23 @@ export default function MembersPage() {
   const [playing, setPlaying] = useState<string | null>(null)
   const audioRef = useRef<HTMLAudioElement | null>(null)
 
-  // Single shared player: one click plays, another stops.
+  // Keep one-click playback of the newest sample alongside the full list.
   const playSample = (m: Speaker) => {
     audioRef.current?.pause()
     if (playing === m.id) {
+      audioRef.current = null
       setPlaying(null)
       return
     }
-    const a = new Audio(`/api/v1/speakers/${m.id}/sample/audio?v=${m.updatedAt}`)
+    const a = new Audio(`/api/v1/speakers/${m.id}/sample/audio?v=${m.updatedAt}-${m.clipCount}`)
     audioRef.current = a
-    a.onended = () => setPlaying(null)
-    a.play().then(() => setPlaying(m.id)).catch(() => setPlaying(null))
+    setPlaying(m.id)
+    a.onended = () => { if (audioRef.current === a) setPlaying(null) }
+    a.play().catch(() => {
+      if (audioRef.current !== a) return
+      setPlaying(null)
+      setErr(ui("无法播放这条声纹样本"))
+    })
   }
 
   useEffect(() => () => audioRef.current?.pause(), [])
@@ -102,7 +111,7 @@ export default function MembersPage() {
 
   const removeSelected = async () => {
     const victims = members.filter((m) => selected.has(m.id))
-    const withVoice = victims.filter((m) => m.sampleSeconds > 0).length
+    const withVoice = victims.filter((m) => m.clipCount > 0).length
     if (
       !confirm(
         ui("确认删除选中的 {0} 位成员?{1}", victims.length, withVoice > 0 ? ui("其中 {0} 位有声纹样本,一并删除。", withVoice) : ''),
@@ -212,7 +221,7 @@ export default function MembersPage() {
               <th className="px-3 py-2.5 font-medium">{ui("姓名")}</th>
               <th className="px-3 py-2.5 font-medium">{ui("常用昵称")}</th>
               <th className="px-3 py-2.5 font-medium">{ui("邮箱")}</th>
-              <th className="w-28 px-3 py-2.5 font-medium">{ui("声纹")}</th>
+              <th className="w-56 px-3 py-2.5 font-medium">{ui("声纹")}</th>
               <th className="w-20 px-3 py-2.5"></th>
             </tr>
           </thead>
@@ -226,18 +235,42 @@ export default function MembersPage() {
                 <td className="px-3 py-2.5 text-ink-2">{(m.aliases ?? []).join(' / ') || '—'}</td>
                 <td className="px-3 py-2.5 text-muted">{m.email || '—'}</td>
                 <td className="px-3 py-2.5">
-                  {m.sampleSeconds > 0 ? (
-                    <span className="inline-flex items-center gap-1.5">
-                      <button
+                  {m.clipCount > 0 ? (
+                    <div className="flex items-center gap-1.5">
+                      {m.usableCount > 0 && <button
                         type="button"
                         onClick={() => playSample(m)}
                         title={playing === m.id ? ui("停止") : ui("试听声纹")}
-                        className="flex h-6 w-6 items-center justify-center rounded-full bg-accent text-accent-ink hover:bg-accent-hover"
+                        className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accent text-accent-ink hover:bg-accent-hover"
                       >
                         {playing === m.id ? <Square size={9} /> : <Play size={10} className="ml-0.5" />}
+                      </button>}
+                      <button
+                        type="button"
+                        aria-label={ui("{0} 的声纹样本", m.name)}
+                        onClick={() => {
+                          audioRef.current?.pause()
+                          audioRef.current = null
+                          setPlaying(null)
+                          setSampleOwner(m)
+                        }}
+                        className={`mr-tabular rounded-md px-1.5 py-1 text-left text-xs font-medium hover:bg-accent-soft hover:underline ${m.usableCount ? 'text-accent' : 'text-muted'}`}
+                      >
+                        {m.usableCount === 0 ? ui("无可用声纹")
+                          : m.usableCount < m.clipCount ? ui("可用 {0} 条，已过滤 {1} 条", m.usableCount, m.clipCount - m.usableCount)
+                          : m.usableCount === 1 ? ui("1 条样本") : ui("{0} 条样本", m.usableCount)}
+                        {!!m.filteredReasons?.length && (
+                          <span className="mt-0.5 block text-[11px] font-normal text-muted">
+                            {m.usableCount ? m.filteredReasons.map(sampleReason).join(' / ') : ui("已过滤 · {0}", m.filteredReasons.map(sampleReason).join(' / '))}
+                          </span>
+                        )}
+                        {m.overlapCount > 0 && (
+                          <span className="mt-0.5 block text-[11px] font-normal text-muted">
+                            {sampleStatus('overlap', m.usableCount > m.overlapCount)}
+                          </span>
+                        )}
                       </button>
-                      <span className="mr-tabular text-xs text-muted">{m.sampleSeconds.toFixed(1)}s</span>
-                    </span>
+                    </div>
                   ) : (
                     <span className="text-xs text-muted/60">{ui("未录入")}</span>
                   )}
@@ -275,6 +308,8 @@ export default function MembersPage() {
         )}
       </div>
       </div>
+
+      {sampleOwner && <VoiceprintSamples member={sampleOwner} onClose={() => setSampleOwner(null)} onChanged={load} />}
 
       {editing && (
         <Modal
@@ -340,13 +375,13 @@ export default function MembersPage() {
                 {[(m.aliases ?? []).join('/'), m.email].filter(Boolean).join('  ')}
               </span>
               <span className="mr-tabular ml-auto text-xs text-muted">
-                {m.sampleSeconds > 0 ? ui("声纹 {0}s", m.sampleSeconds.toFixed(1)) : ui("无声纹")}
+                {m.usableCount > 0 ? ui("声纹 {0}s", m.sampleSeconds.toFixed(1)) : ui("无声纹")}
               </span>
             </label>
           ))}
           <ul className="mt-3 list-disc pl-5 text-xs leading-relaxed text-ink-2">
             <li>{ui("其余成员的姓名、昵称、邮箱全部并入主记录的常用昵称")}</li>
-            <li>{ui("声纹保留所有记录中最新的一段，其余样本删除")}</li>
+            <li>{ui("合并后保留最新的 5 条不同声纹样本，超出部分会删除")}</li>
             <li>{ui("历史转录中这些人的说话人标签统一改为主记录的姓名")}</li>
           </ul>
           <p className="mt-2 flex items-center gap-1 text-xs text-muted">

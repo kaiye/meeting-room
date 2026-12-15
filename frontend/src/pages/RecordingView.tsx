@@ -22,7 +22,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { api, fmtTs, onWSMessage, speakerColor, type CalendarEvent, type Comment, type Meeting, type Segment, type Speaker, type Summary } from '../api'
 import { useApp } from '../App'
+import MeetingContextButton from '../components/MeetingContextButton'
 import ParticipantPicker from '../components/ParticipantPicker'
+import { useLiveMeeting } from './useLiveMeeting'
 import SummaryPreviewModal from '../components/SummaryPreviewModal'
 import SpeakerEnrollDialog from '../components/SpeakerEnrollDialog'
 import { useSlidingIndicator } from '../components/useSlidingIndicator'
@@ -289,6 +291,17 @@ export default function RecordingView() {
     if (stickRef.current && scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight
   }, [segments])
 
+  // A second row of participants can reduce the viewport even without new captions.
+  useEffect(() => {
+    const viewport = scrollRef.current
+    if (!viewport) return
+    const observer = new ResizeObserver(() => {
+      if (stickRef.current) viewport.scrollTop = viewport.scrollHeight
+    })
+    observer.observe(viewport)
+    return () => observer.disconnect()
+  }, [rec.meetingId])
+
   // 开录时自动拼装完整 AI 上下文：日程元数据（成员中文名映射）+ 用户补充议程
   const buildFullContext = useCallback(
     (ev: CalendarEvent | undefined, notes: string): string => {
@@ -323,7 +336,7 @@ export default function RecordingView() {
   )
 
   const start = useCallback(
-    async (ov?: { title?: string; context?: string; participants?: string[]; calendarUid?: string; resumeMeetingId?: string }) => {
+    async (ov?: { title: string; resumeMeetingId: string }) => {
       if (recorder.state !== 'idle') return
       setError('')
       try {
@@ -334,14 +347,14 @@ export default function RecordingView() {
           activeEvent?.title ||
           ui("会议 {0}-{1} {2}:{3}", p(now.getMonth() + 1), p(now.getDate()), p(now.getHours()), p(now.getMinutes()))
         const valid = new Set(speakers.map((s) => s.name))
-        const fullContext = ov?.context ?? buildFullContext(activeEvent, meetingNotes)
         const id = await recorder.start({
           title,
           language: '',
           tabAudio,
-          participants: (ov?.participants ?? participants).filter((pName) => valid.has(pName)),
-          context: fullContext,
-          calendarUid: ov?.calendarUid ?? (ov?.resumeMeetingId ? '' : activeEvent?.uid ?? ''),
+          // A resume keeps the stored roster and context, including edits made during recording.
+          participants: ov?.resumeMeetingId ? [] : participants.filter((pName) => valid.has(pName)),
+          context: ov?.resumeMeetingId ? '' : buildFullContext(activeEvent, meetingNotes),
+          calendarUid: ov?.resumeMeetingId ? '' : activeEvent?.uid ?? '',
           resumeMeetingId: ov?.resumeMeetingId,
         })
         meetingIdRef.current = id
@@ -392,6 +405,8 @@ export default function RecordingView() {
   }
 
   const recordingActive = phase === 'recording' || phase === 'paused'
+  const live = useLiveMeeting(recordingActive ? rec.meetingId : '', refetchMeetings)
+  const liveTitle = live.meeting?.title || rec.meetingTitle
 
   const nowHM = useMemo(() => {
     const d = new Date()
@@ -692,7 +707,7 @@ export default function RecordingView() {
                             key={sp.id}
                             className="inline-flex items-center gap-1.5 rounded-full border border-accent-border bg-accent-soft px-3 py-1 text-[12.5px] font-medium text-accent"
                           >
-                            <Fingerprint size={11} className={sp.sampleSeconds > 0 ? '' : 'opacity-35'} />
+                            {sp.usableCount > 0 && <Fingerprint size={11} />}
                             {sp.displayName || sp.name}
                           </span>
                         ))}
@@ -819,7 +834,6 @@ export default function RecordingView() {
                             start({
                               title: archivedMeeting.title,
                               resumeMeetingId: archivedMeeting.id,
-                              participants: archivedMeeting.participants,
                             })
                           }
                           className="mr-pass-seg mr-pass-seg-active h-10 px-4"
@@ -1058,10 +1072,10 @@ export default function RecordingView() {
       ) : (
         /* 录制中实时字幕视图 */
         <div className="mr-porcelain mr-page-in relative flex min-h-0 flex-1 flex-col overflow-hidden">
-          <div className="flex items-center justify-between border-b border-rule-soft px-6 py-3.5">
+          <header className="shrink-0 space-y-2 border-b border-rule-soft px-6 py-3">
             <div className="flex items-center gap-3">
-              <span className={`h-2.5 w-2.5 rounded-full ${phase === 'paused' ? 'bg-warn' : 'bg-danger pulse-dot'}`} />
-              <span className="font-display text-sm font-semibold text-ink">
+              <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${phase === 'paused' ? 'bg-warn' : 'bg-danger pulse-dot'}`} />
+              <span className="shrink-0 font-display text-sm font-semibold text-ink">
                 {phase === 'starting'
                   ? ui("正在启动实时转录引擎…")
                   : phase === 'paused'
@@ -1070,25 +1084,55 @@ export default function RecordingView() {
                       ? ui("正在保存录音…")
                       : ui("实时转录中")}
               </span>
-              {rec.meetingTitle && (
-                <span className="max-w-[320px] truncate text-sm font-medium text-ink-2">· {rec.meetingTitle}</span>
+              {liveTitle && (
+                <span className="truncate text-sm font-medium text-ink-2" title={liveTitle}>
+                  · {liveTitle}
+                </span>
               )}
               {rec.isResume && (
-                <span className="rounded-full bg-accent-soft px-2 py-0.5 text-[11px] font-medium text-accent">
-                  {ui("续录中")} </span>
+                <span className="shrink-0 rounded-full bg-accent-soft px-2 py-0.5 text-[11px] font-medium text-accent">
+                  {ui("续录中")}
+                </span>
               )}
               {recordingActive && (
-                <span className="mr-tabular rounded-full bg-obsidian px-2.5 py-0.5 text-xs font-medium text-obsidian-ink">
+                <span className="mr-tabular shrink-0 rounded-full bg-obsidian px-2.5 py-0.5 text-xs font-medium text-obsidian-ink">
                   {fmtTs(elapsed)}
                 </span>
               )}
+              <div className="ml-auto flex shrink-0 items-center gap-2">
+                {live.meeting && (
+                  <MeetingContextButton key={live.meeting.id} meeting={live.meeting} onSaved={live.saveContext} />
+                )}
+                {segments.length > 0 && (
+                  <button type="button" onClick={copyAll} aria-label={ui("复制全文")} className="mr-btn-secondary h-8 px-3 text-xs">
+                    <Copy size={13} />
+                    <span className="hidden sm:inline">{ui("复制全文")}</span>
+                  </button>
+                )}
+              </div>
             </div>
-            {segments.length > 0 && (
-              <button type="button" onClick={copyAll} className="mr-btn-secondary h-8 px-3 text-xs">
-                <Copy size={13} />
-                {ui("复制全文")} </button>
+            {live.meeting && (
+              <div className="flex items-start gap-3">
+                <span className="mr-tabular shrink-0 text-xs leading-[26px] text-muted" title={ui("保存后，下一段转录将使用所选参会人的声纹（本地最多 16 人）")}>
+                  {ui("参会人")} {live.meeting.participants?.length ?? 0}
+                </span>
+                <ParticipantPicker
+                  key={live.meeting.id}
+                  speakers={speakers}
+                  selected={live.meeting.participants ?? []}
+                  onToggle={live.toggle}
+                  compact
+                  live
+                />
+              </div>
             )}
-          </div>
+            {recordingActive && live.error && (
+              <div role="alert" className="flex items-center gap-2 text-xs text-danger">
+                {live.error}
+                {!live.meeting && <button type="button" className="underline" onClick={live.reload}>{ui("重试")}</button>}
+              </div>
+            )}
+          </header>
 
           {error && (
             <div className="border-b border-danger-border bg-danger-soft px-6 py-2 text-xs text-danger">
@@ -1153,7 +1197,10 @@ export default function RecordingView() {
             window: segments.filter((s) => s.speaker === labeling.speaker && s.windowIdx === labeling.windowIdx).length,
           }}
           onClose={() => setLabeling(null)}
+          beforeEnroll={live.waitForSaves}
           onEnrolled={(name, scope) => {
+            live.reload()
+            api<Speaker[]>('/speakers').then(setSpeakers).catch(console.error)
             setSegments((prev) =>
               prev.map((s) => {
                 const hit =

@@ -36,6 +36,8 @@ export type SpeakerClip = {
   id: string
   speakerId: string
   sourceMeetingId?: string
+  reason?: string
+  startMs?: number
   seconds: number
   createdAt: string
 }
@@ -82,6 +84,9 @@ export type Speaker = {
   email: string
   displayName: string
   clipCount: number
+  usableCount: number
+  overlapCount: number
+  filteredReasons?: string[]
   sampleSeconds: number
   createdAt: string
   updatedAt: string

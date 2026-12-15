@@ -1,14 +1,16 @@
 import { desktopBridge } from '../desktopBridge'
 import { ui, useLanguage, locale } from '../i18n'
 // Transcript and summary selections share the revisions pane.
-import { AlertCircle, ArrowLeft, BookPlus, Bug, Check, CheckCheck, X, ChevronDown, Copy, Download, FileText, History, Info, Loader2, MessageSquarePlus, MessagesSquare, Mic, Pencil, RefreshCw, Scissors, Send, Sparkles, Square, Strikethrough, Trash2, Upload, Wand2 } from 'lucide-react'
+import { AlertCircle, ArrowLeft, BookPlus, Bug, Check, CheckCheck, X, ChevronDown, Copy, Download, FileText, History, Loader2, MessageSquarePlus, MessagesSquare, Mic, Pencil, RefreshCw, Scissors, Send, Sparkles, Square, Strikethrough, Trash2, Upload, Wand2 } from 'lucide-react'
 import { marked } from 'marked'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { api, fmtTs, onWSMessage, speakerColor, type Comment, type Job, type Meeting, type Segment, type Speaker, type Summary, type Template } from '../api'
 import { useApp } from '../App'
 import Modal from '../components/Modal'
+import MeetingContextButton from '../components/MeetingContextButton'
 import RevisionDebugModal from '../components/RevisionDebugModal'
+import VoiceprintDebug, { VoiceprintNotes } from '../components/VoiceprintDebug'
 import ParticipantPicker from '../components/ParticipantPicker'
 import SpeakerEnrollDialog from '../components/SpeakerEnrollDialog'
 import { recorder, useRecorder } from '../recorder'
@@ -123,8 +125,6 @@ function MeetingWorkspace({ id }: { id: string }) {
   const titleAbort = useRef(false)
   const [cancelling, setCancelling] = useState(false)
   const [nowTs, setNowTs] = useState(Date.now())
-  const [ctxOpen, setCtxOpen] = useState(false)
-  const [ctxText, setCtxText] = useState('')
   const [trimAt, setTrimAt] = useState<number | null>(null) // seconds, null = dialog closed
   const [trimming, setTrimming] = useState(false)
   // 订阅全局录音器，确保无论在当前页还是工作台启停续录都能实时同步。
@@ -406,16 +406,6 @@ function MeetingWorkspace({ id }: { id: string }) {
       setActionErr(e.message)
     }
     setTrimming(false)
-  }
-
-  const saveContext = async () => {
-    try {
-      await api(`/meetings/${id}/context`, { method: 'PUT', body: JSON.stringify({ context: ctxText.trim() }) })
-      setCtxOpen(false)
-      await load()
-    } catch (e: any) {
-      setActionErr(e.message)
-    }
   }
 
   const openTranscribeDebug = async () => {
@@ -1068,18 +1058,13 @@ function MeetingWorkspace({ id }: { id: string }) {
             </button>
           </h1>
         )}
-        <button
-          type="button"
-          onClick={() => {
-            setCtxText(meeting.context ?? '')
-            setCtxOpen(true)
+        <MeetingContextButton
+          meeting={meeting}
+          onSaved={(context) => {
+            setMeeting((m) => m && { ...m, context })
+            refetchMeetings()
           }}
-          title={meeting.context ? ui("查看/编辑会议背景信息") : ui("添加会议背景信息（日历邀请、议程等）")}
-          aria-label={ui("会议背景信息")}
-          className={`mr-pane-btn h-7 w-7 shrink-0 p-0 ${meeting.context ? 'bg-accent-soft text-accent' : ''}`}
-        >
-          <Info size={14} />
-        </button>
+        />
         <button
           type="button"
           onClick={autoName}
@@ -1700,32 +1685,6 @@ function MeetingWorkspace({ id }: { id: string }) {
         </Modal>
       )}
 
-      {ctxOpen && (
-        <Modal
-          title={ui("会议背景信息")}
-          onClose={() => setCtxOpen(false)}
-          wide
-          footer={
-            <>
-              <button onClick={() => setCtxOpen(false)} className="rounded-md px-4 py-2 text-sm text-gray-600 hover:bg-gray-100">
-                {ui("取消")} </button>
-              <button onClick={saveContext} className="rounded-md bg-blue-600 px-4 py-2 text-sm text-white hover:bg-blue-700">
-                {ui("保存")} </button>
-            </>
-          }
-        >
-          <textarea
-            autoFocus
-            value={ctxText}
-            onChange={(e) => setCtxText(e.target.value)}
-            placeholder={ui("可直接粘贴日历邀请、议程、参会人名单、相关链接等,例如:\nAI UI Automation Weekly Meeting\nThursday, July 30 4:00 – 5:00pm\n1. version note  2. badcase review  3. new idea proposal")}
-            rows={10}
-            className="w-full resize-y rounded-md border border-gray-300 px-3 py-2 text-sm leading-relaxed outline-none focus:border-blue-400"
-          />
-          <p className="mt-2 text-xs text-gray-400">{ui("背景信息会在生成会议纪要和 AI 命名时作为上下文,帮助识别议程、参会人与专有名词;保存后立即生效于下一次生成。")}</p>
-        </Modal>
-      )}
-
       {glossOpen && (
         <Modal
           title={ui("批注写入专属名词表")}
@@ -1839,7 +1798,7 @@ function MeetingWorkspace({ id }: { id: string }) {
 
       {tDebugOpen && (
         <Modal
-          title={ui("转录调试:每次请求的接口与参数")}
+          title={ui("转录调试记录")}
           onClose={() => setTDebugOpen(false)}
           wide
           footer={
@@ -1884,9 +1843,17 @@ function MeetingWorkspace({ id }: { id: string }) {
                   <span className="font-medium">{label}</span>
                   <span className="ml-auto text-gray-400">{new Date(d.createdAt).toLocaleString(locale())}</span>
                 </summary>
-                <pre className="custom-scrollbar max-h-48 overflow-y-auto whitespace-pre-wrap border-t border-gray-100 px-3 py-2 font-mono text-[11px] leading-relaxed text-gray-700">
-                  {JSON.stringify(p, null, 2)}
-                </pre>
+                <VoiceprintNotes notes={p.voiceprintNotes} />
+                {p.speakerDebug?.clusters?.length > 0 && (
+                  <VoiceprintDebug data={p.speakerDebug} offsetMs={p.offsetMs ?? 0} previous={p.fields?.previous_speaker}
+                    names={p.fields?.['known_speaker_names[]']} sampleCounts={p.fields?.voiceprint_sample_counts} />
+                )}
+                <details open={!p.speakerDebug} className="border-t border-rule-soft">
+                  <summary className="cursor-pointer px-3 py-1.5 text-xs text-ink-2 hover:text-accent">{ui('原始请求记录')}</summary>
+                  <pre className="custom-scrollbar max-h-48 overflow-y-auto whitespace-pre-wrap px-3 py-2 font-mono text-[11px] leading-relaxed text-ink-2 [overflow-wrap:anywhere]">
+                    {JSON.stringify(p, null, 2)}
+                  </pre>
+                </details>
               </details>
             )
           })}

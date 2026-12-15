@@ -16,6 +16,7 @@ export default function SpeakerEnrollDialog({
   segment,
   counts,
   onClose,
+  beforeEnroll,
   onEnrolled,
 }: {
   meetingId: string
@@ -24,6 +25,7 @@ export default function SpeakerEnrollDialog({
   // transcription window (raw cluster labels are only stable per window).
   counts: { all: number; window: number }
   onClose: () => void
+  beforeEnroll?: () => Promise<void>
   onEnrolled: (name: string, scope: EnrollScope) => void
 }) {
   useLanguage()
@@ -31,6 +33,12 @@ export default function SpeakerEnrollDialog({
   const [speakers, setSpeakers] = useState<Speaker[]>([])
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
+  const [rejection, setRejection] = useState(segment.endMs - segment.startMs < 2000 ? 'voiceprint:short' : '')
+  const reasons = {
+    'voiceprint:short': ui("发言不足 2 秒，无法录入声纹。"),
+    'voiceprint:silence': ui("有效语音太少，无法录入声纹。"),
+    'voiceprint:noise': ui("噪声过大或录音失真，无法录入声纹。"),
+  }
   const [playing, setPlaying] = useState(false)
   const audioRef = useRef<HTMLAudioElement>(null)
 
@@ -71,17 +79,21 @@ export default function SpeakerEnrollDialog({
     setBusy(true)
     setErr('')
     try {
+      // Enrollment adds a participant. Finish pending whole-roster edits first.
+      await beforeEnroll?.()
       // Relabeling happens automatically: the server scopes it to the whole
       // meeting for voiceprint real names, or to this transcription window
       // for raw cluster labels.
       const r = await api<{ speaker: Speaker; scope: EnrollScope }>('/speakers/enroll', {
         method: 'POST',
-        body: JSON.stringify({ meetingId, segmentId: segment.id, name: name.trim(), applyAll: true }),
+        body: JSON.stringify({ meetingId, segmentId: segment.id, name: name.trim(), applyAll: true, labelOnly: !!rejection }),
       })
       onEnrolled(r.speaker.displayName || r.speaker.name, r.scope)
       onClose()
     } catch (e: unknown) {
-      setErr(e instanceof Error ? e.message : String(e))
+      const message = e instanceof Error ? e.message : String(e)
+      if (Object.prototype.hasOwnProperty.call(reasons, message)) setRejection(message)
+      else setErr(message)
       setBusy(false)
     }
   }
@@ -97,10 +109,10 @@ export default function SpeakerEnrollDialog({
           <button
             type="button"
             onClick={submit}
-            disabled={!name.trim() || busy || segment.endMs - segment.startMs < 2000}
+            disabled={!name.trim() || busy}
             className="mr-btn-primary"
           >
-            {busy && <Loader2 size={14} className="animate-spin" />} {ui("确认标注")} </button>
+            {busy && <Loader2 size={14} className="animate-spin" />} {rejection ? ui("仅标注姓名") : ui("确认标注")} </button>
         </>
       }
     >
@@ -131,7 +143,7 @@ export default function SpeakerEnrollDialog({
       />
       <datalist id="speaker-names">
         {speakers.map((s) => (
-          <option key={s.id} value={s.displayName || s.name} />
+          <option key={s.id} value={s.name} label={s.displayName || s.name} />
         ))}
       </datalist>
       {speakers.length > 0 && (
@@ -140,7 +152,7 @@ export default function SpeakerEnrollDialog({
             <button
               type="button"
               key={s.id}
-              onClick={() => setName(s.displayName || s.name)}
+              onClick={() => setName(s.name)}
               title={[s.name, s.email].filter(Boolean).join('  ')}
               className={`rounded-full border px-2.5 py-0.5 text-xs transition-colors ${name === (s.displayName || s.name) || name === s.name ? 'border-accent-border bg-accent-soft text-accent' : 'border-rule text-ink-2 hover:border-rule-strong'}`}
             >
@@ -167,11 +179,15 @@ export default function SpeakerEnrollDialog({
           )}
         </div>
       )}
-      {segment.endMs - segment.startMs < 2000 && (
-        <p className="mt-3 rounded-md bg-danger-soft px-3 py-2 text-xs text-danger">{ui("这句话不足 2 秒,无法作为声纹样本,请挑一句更长的发言标注。")}</p>
+      {rejection ? (
+        <p role="alert" className="mt-3 rounded-md bg-danger-soft px-3 py-2 text-xs text-danger">
+          {reasons[rejection]} {ui("可仅标注姓名，已有声纹不会改变。")}
+        </p>
+      ) : (
+        <p className="mt-3 text-xs leading-relaxed text-muted">
+          {ui("标注后自动加入本次参会人。取前 2–10 秒登记声纹，每人保留最近 5 条合格样本。")}
+        </p>
       )}
-      <p className="mt-3 text-xs leading-relaxed text-muted">
-        {ui("将截取这句话的音频作为该说话人的唯一声纹样本(2-10 秒,超出自动截断到前 10 秒);重新标注会替换旧样本。之后的转录(包括本场会议接下来的实时字幕)会自动识别这个声音并标注真名;历史段落可通过「重新转录」统一更新。样本可在设置 → 说话人中试听和管理。")} </p>
       {err && <p className="mt-2 text-sm text-danger">{err}</p>}
     </Modal>
   )
