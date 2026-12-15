@@ -8,6 +8,17 @@ final class MeetingRoomApp: NSObject, NSApplicationDelegate, NSWindowDelegate,
     private let origin = URL(string: "http://127.0.0.1:18349")!
     private let liveURL = URL(string: "ws://127.0.0.1:18349/api/v1/live")!
     private let recorder = LiveRecorder()
+    private lazy var updates = DesktopUpdates { [weak self] in
+        await self?.readyForUpdate() ?? false
+    }
+
+    private func readyForUpdate() async -> Bool {
+        guard recorder.state == .idle else { return false }
+        guard server.isRunning else { return true }
+        let ready = await DesktopUpdates.serverIdle(at: origin, instance: instanceID)
+        return (ready || !server.isRunning) && recorder.state == .idle
+    }
+
     private var window: NSWindow!
     private var web: WKWebView!
     private var statusItem: NSStatusItem!
@@ -171,7 +182,22 @@ final class MeetingRoomApp: NSObject, NSApplicationDelegate, NSWindowDelegate,
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard recorder.state != .idle else { return .terminateNow }
+        if recorder.state == .idle {
+            guard updates.installPending && server.isRunning else { return .terminateNow }
+            // Sparkle can also install on normal quit, without a relaunch callback.
+            DesktopUpdates.checkBeforeQuit(at: origin, instance: instanceID) { [self] idle in
+                let ready = (idle || !server.isRunning) && recorder.state == .idle
+                sender.reply(toApplicationShouldTerminate: ready)
+                if !ready {
+                    showMeetingRoom()
+                    let alert = NSAlert()
+                    alert.messageText = desktopText("Update pending", "更新待安装")
+                    alert.informativeText = desktopText("Wait for active tasks to finish before quitting to install the update.", "请等待当前任务完成后再退出并安装更新。")
+                    alert.beginSheetModal(for: window)
+                }
+            }
+            return .terminateLater
+        }
         let alert = NSAlert()
         alert.messageText = desktopText("Recording in progress", "这场录音尚未结束")
         alert.informativeText = desktopText("Stop the recording and wait for it to save before quitting.", "请先停止录音，等待保存，再退出 Meeting Room。")
@@ -284,6 +310,7 @@ final class MeetingRoomApp: NSObject, NSApplicationDelegate, NSWindowDelegate,
     @objc private func stopRecording() { recorder.stop() }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        if !loaded { updates.start() }
         loaded = true
         loading = false
         window.contentView = web
@@ -322,6 +349,8 @@ final class MeetingRoomApp: NSObject, NSApplicationDelegate, NSWindowDelegate,
         Task {
             do {
                 switch action {
+                case "updateStatus", "checkForUpdates", "automaticChecks", "automaticInstall":
+                    replyHandler(updates.handle(action, enabled: body["enabled"] as? Bool), nil)
                 case "storage", "chooseStorage", "cancelStorage":
                     let defaults = UserDefaults.standard
                     if action == "chooseStorage" {
