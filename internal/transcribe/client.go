@@ -11,6 +11,8 @@ import (
 	"io"
 	"mime/multipart"
 	"net/http"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -25,6 +27,11 @@ type Client struct {
 	// accept up to 16; the official OpenAI API hard-caps at 4 (we truncate
 	// accordingly at send time).
 	Speakers []SpeakerRef
+	// Notes describe the client's choices. Never send them to a provider.
+	VoiceprintNotes []VoiceprintNote
+	// Only our local service supports voiceprint decisions and continuity hints.
+	Local  bool
+	Window WindowContext
 	// Hotwords bias decoding toward domain terms via the local-only
 	// `hotwords` field (comma separated). Never sent to the official API,
 	// which lacks the field. The former `prompt` channel is deliberately
@@ -37,11 +44,41 @@ type Client struct {
 	http  *http.Client
 }
 
+// WindowContext is scoped to one request, including retries. PreviousSpeaker
+// is empty after a silent window, a failed request or a new recording session.
+type WindowContext struct {
+	OffsetMs        int64
+	PreviousSpeaker string
+	PreviousEndMs   int64
+}
+
+// Keep the debug log limited to match decisions, never embeddings or audio.
+type speakerDebug struct {
+	Threshold float64 `json:"threshold"`
+	Margin    float64 `json:"margin"`
+	MaxGapMs  int     `json:"maxGapMs"`
+	Clusters  []struct {
+		Label   string             `json:"label"`
+		Speaker string             `json:"speaker"`
+		Start   float64            `json:"start"`
+		Reason  string             `json:"reason"`
+		Scores  map[string]float64 `json:"scores"`
+	} `json:"clusters"`
+}
+
+type VoiceprintNote struct {
+	Name   string `json:"name"`
+	Action string `json:"action"`
+	Reason string `json:"reason"`
+}
+
 // SpeakerRef pairs a speaker's display name with a reference clip encoded
 // as a data URL ("data:audio/wav;base64,...", 2-10 seconds of clean speech).
 type SpeakerRef struct {
-	Name    string
-	DataURL string
+	Name        string
+	DataURL     string
+	Vector      []float64 // local only; never write this to the request log
+	SampleCount int
 }
 
 // Segment is one transcript segment as returned by the service. Start/End
@@ -72,6 +109,16 @@ func New(baseURL, model, apiKey string) *Client {
 		// No global timeout: per-request deadlines are set from audio length.
 		http: &http.Client{},
 	}
+}
+
+// Keep local biometric data on loopback, including on a 307/308 redirect.
+func (c *Client) sendAudio(req *http.Request) (*http.Response, error) {
+	if !c.Local {
+		return c.http.Do(req)
+	}
+	local := *c.http
+	local.CheckRedirect = func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }
+	return local.Do(req)
 }
 
 // Healthy checks GET /v1/models with a short timeout.
@@ -126,6 +173,7 @@ func (c *Client) TranscribeWAV(ctx context.Context, wav []byte, audioSeconds flo
 
 	// Debug record: mirrors exactly what goes on the wire (minus payloads).
 	fields := map[string]any{"model": c.Model, "file": fmt.Sprintf("audio.wav (%.0fs, %d bytes)", audioSeconds, len(wav))}
+	var matches speakerDebug
 	start := time.Now()
 	if c.Debug != nil {
 		defer func() {
@@ -139,6 +187,13 @@ func (c *Client) TranscribeWAV(ctx context.Context, wav []byte, audioSeconds flo
 				info["error"] = err.Error()
 			} else {
 				info["segments"] = len(segs)
+			}
+			if c.Local && len(matches.Clusters) > 0 {
+				info["speakerDebug"] = matches
+				info["offsetMs"] = c.Window.OffsetMs
+			}
+			if len(c.VoiceprintNotes) > 0 {
+				info["voiceprintNotes"] = c.VoiceprintNotes
 			}
 			c.Debug(info)
 		}()
@@ -166,6 +221,9 @@ func (c *Client) TranscribeWAV(ctx context.Context, wav []byte, audioSeconds flo
 		fields["response_format"] = "diarized_json"
 		fields["chunking_strategy"] = "auto"
 		names := []string{}
+		var vectors [][]float64
+		var counts []int
+		hasVector := false
 		for i, ref := range c.Speakers {
 			if i >= c.maxSpeakers() {
 				break
@@ -177,6 +235,41 @@ func (c *Client) TranscribeWAV(ctx context.Context, wav []byte, audioSeconds flo
 				return nil, err
 			}
 			names = append(names, ref.Name)
+			vectors = append(vectors, ref.Vector)
+			counts = append(counts, ref.SampleCount)
+			hasVector = hasVector || len(ref.Vector) > 0
+		}
+		if hasVector && c.LocalVoiceprints() {
+			data, err := json.Marshal(vectors)
+			if err != nil {
+				return nil, err
+			}
+			if err = mw.WriteField("speaker_embeddings", string(data)); err != nil {
+				return nil, err
+			}
+			fields["voiceprint_sample_counts"] = counts
+		}
+		if c.Local && !c.official() {
+			if c.Debug != nil {
+				if err := mw.WriteField("speaker_debug", "true"); err != nil {
+					return nil, err
+				}
+				fields["speaker_debug"] = true
+			}
+			// A raw cluster ID is not a cross-window identity. Only reference
+			// names present in the current request may break a tie.
+			prev := c.Window.PreviousSpeaker
+			if prev != "" && !(len(prev) == 1 && prev[0] >= 'A' && prev[0] <= 'Z') && slices.Contains(names, prev) {
+				gap := max(int64(0), c.Window.OffsetMs-c.Window.PreviousEndMs)
+				if err := mw.WriteField("previous_speaker", prev); err != nil {
+					return nil, err
+				}
+				if err := mw.WriteField("previous_speaker_gap_ms", strconv.FormatInt(gap, 10)); err != nil {
+					return nil, err
+				}
+				fields["previous_speaker"] = prev
+				fields["previous_speaker_gap_ms"] = gap
+			}
 		}
 		if len(names) > 0 {
 			fields["known_speaker_names[]"] = names
@@ -207,7 +300,7 @@ func (c *Client) TranscribeWAV(ctx context.Context, wav []byte, audioSeconds flo
 	req.Header.Set("Content-Type", mw.FormDataContentType())
 	c.auth(req)
 
-	resp, err := c.http.Do(req)
+	resp, err := c.sendAudio(req)
 	if err != nil {
 		return nil, fmt.Errorf("transcription request failed: %w", err)
 	}
@@ -216,8 +309,11 @@ func (c *Client) TranscribeWAV(ctx context.Context, wav []byte, audioSeconds flo
 	if err != nil {
 		return nil, err
 	}
-	if resp.StatusCode >= 400 {
+	if resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("transcription service returned HTTP %d: %s", resp.StatusCode, truncate(string(payload), 500))
+	}
+	if c.Local && !c.official() && c.Debug != nil {
+		return parseResponse(payload, &matches)
 	}
 	return ParseResponse(payload)
 }
@@ -225,8 +321,13 @@ func (c *Client) TranscribeWAV(ctx context.Context, wav []byte, audioSeconds flo
 // ParseResponse handles both diarized_json ({segments: [...]}) and plain
 // json ({text: "..."}) response shapes.
 func ParseResponse(payload []byte) ([]Segment, error) {
+	return parseResponse(payload, nil)
+}
+
+func parseResponse(payload []byte, matches *speakerDebug) ([]Segment, error) {
 	var raw struct {
-		Text     string `json:"text"`
+		Debug    json.RawMessage `json:"speakerDebug"`
+		Text     string          `json:"text"`
 		Segments []struct {
 			Start   *float64 `json:"start"`
 			End     *float64 `json:"end"`
@@ -236,6 +337,13 @@ func ParseResponse(payload []byte) ([]Segment, error) {
 	}
 	if err := json.Unmarshal(payload, &raw); err != nil {
 		return nil, fmt.Errorf("unexpected transcription response: %w", err)
+	}
+	if matches != nil && len(raw.Debug) > 0 {
+		// Missing or malformed optional diagnostics must not discard usable text.
+		var d speakerDebug
+		if json.Unmarshal(raw.Debug, &d) == nil && len(d.Clusters) > 0 {
+			*matches = d
+		}
 	}
 	if len(raw.Segments) == 0 {
 		text := strings.TrimSpace(raw.Text)

@@ -40,8 +40,12 @@ func TestMigrateIsIdempotent(t *testing.T) {
 	if err := st.db.GetContext(ctx, &n, `SELECT count(*) FROM schema_migrations`); err != nil {
 		t.Fatal(err)
 	}
-	if n != 6 {
-		t.Errorf("schema_migrations has %d rows, want 6", n)
+	files, err := migrationsFS.ReadDir("migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != len(files) {
+		t.Errorf("schema_migrations has %d rows, want %d", n, len(files))
 	}
 }
 

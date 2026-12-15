@@ -37,7 +37,7 @@ func EncodeWAV(pcm []byte, sampleRate int) []byte {
 
 // PCMFromWAV extracts the PCM payload from a WAV file by walking RIFF
 // chunks (headers vary: ours are 44 bytes, ffmpeg's may carry LIST/fact
-// chunks). Used to concatenate voiceprint samples into one reference clip.
+// chunks). Voiceprint quality and deduplication use the raw samples.
 func PCMFromWAV(wav []byte) ([]byte, error) {
 	if len(wav) < 12 || string(wav[0:4]) != "RIFF" || string(wav[8:12]) != "WAVE" {
 		return nil, fmt.Errorf("not a WAV file")

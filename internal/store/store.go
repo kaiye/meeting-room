@@ -135,7 +135,7 @@ type Meeting struct {
 	// TitleCustomized guards manually renamed meetings from LLM auto-titling.
 	TitleCustomized bool `db:"title_customized" json:"titleCustomized"`
 	// participants limits which enrolled voiceprints ride along on this
-	// meeting's transcription requests (empty = all, capped at 4).
+	// meeting's transcription requests (empty = no references).
 	ParticipantsRaw string   `db:"participants" json:"-"`
 	Participants    []string `db:"-" json:"participants"`
 	// HasAudio tells the frontend whether GET /meetings/{id}/audio will
@@ -392,6 +392,22 @@ func (s *Store) GetSegment(ctx context.Context, meetingID string, id int64) (*Tr
 		return nil, ErrNotFound
 	}
 	return &seg, err
+}
+
+// LastWindowSpeaker reads the persisted label so a manual correction on the
+// previous live window takes effect even though the ASR client is rebuilt.
+func (s *Store) LastWindowSpeaker(ctx context.Context, meetingID string, windowIdx int) (string, int64, error) {
+	var row struct {
+		Speaker string `db:"speaker"`
+		EndMs   int64  `db:"end_ms"`
+	}
+	err := s.db.GetContext(ctx, &row, `
+		SELECT COALESCE(speaker, '') AS speaker, end_ms FROM transcript_segments
+		WHERE meeting_id = $1 AND window_idx = $2 ORDER BY start_ms DESC, id DESC LIMIT 1`, meetingID, windowIdx)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", 0, nil
+	}
+	return row.Speaker, row.EndMs, err
 }
 
 // MaxSegmentWindow returns the highest transcription window index used in

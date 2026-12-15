@@ -40,6 +40,7 @@ import argparse
 import base64
 import binascii
 import hashlib
+import io
 import importlib.util
 import json
 import os
@@ -61,6 +62,12 @@ REF_CACHE_MAX = 128  # cached reference embeddings, keyed by audio content hash
 CLUSTER_SAMPLE_SECONDS = 15.0  # audio per cluster fed to the voiceprint model
 SENTENCE_PUNCT = "，。？！；,.?!;"
 MIN_SUB_SECONDS = 1.0    # shorter clips give unstable CAM++ embeddings
+# Clustering speech within a request and assigning an enrolled name are separate decisions.
+VOICE_MODEL = "campplus-zh-16k-v1"
+VOICE_DIMENSIONS = 192
+MIN_VOICEPRINT_SCORE = 0.36
+VOICEPRINT_MARGIN = 0.05
+CONTINUITY_GAP_MS = 2000
 SAME_SPEAKER_THRES = 0.45  # measured: same speaker ~0.65-0.75, different ~0.14-0.26
 SAMPLE_RATE = 16000
 DEFAULT_QWEN3_MODEL = "mlx-community/Qwen3-ASR-1.7B-8bit"
@@ -92,6 +99,7 @@ _QWEN3_LANG_MAP = {
 }
 
 _infer_lock = threading.Lock()
+_voice_lock = threading.Lock()
 
 
 def _mlx_audio_available() -> bool:
@@ -217,6 +225,24 @@ def join_segment_texts(texts: list[str]) -> str:
 
 # --------------------------------------------------------------------------- engine
 
+def _match_voiceprint(
+    scores: dict[str, float], threshold: float, previous: str | None = None,
+) -> tuple[str | None, str]:
+    """Prefer an adjacent speaker only in a near tie, never below the cutoff."""
+    if not scores:
+        return None, "no_sample"
+    ranked = sorted(scores, key=scores.get, reverse=True)
+    best = ranked[0]
+    if scores[best] <= threshold:
+        return None, "below_threshold"
+    if len(ranked) == 1 or scores[best] - scores[ranked[1]] > VOICEPRINT_MARGIN + 1e-9:
+        return best, "matched"
+    if (previous and scores.get(previous, -1) > threshold
+            and scores[best] - scores[previous] <= VOICEPRINT_MARGIN + 1e-9):
+        return previous, "continuity"
+    return None, "ambiguous"
+
+
 class Engine:
     """Holds the ASR pipeline and the voiceprint model."""
 
@@ -231,7 +257,7 @@ class Engine:
     ) -> None:
         from funasr import AutoModel
 
-        self.sv_threshold = sv_threshold
+        self.sv_threshold = max(MIN_VOICEPRINT_SCORE, sv_threshold)
         self.speaker_db_path = speaker_db_path
         self.max_known_speakers = max_known_speakers
         self.qwen3_model_id = qwen3_model_id
@@ -252,7 +278,8 @@ class Engine:
         )
 
     def embed(self, wav_path: Path) -> np.ndarray:
-        out = self.sv.generate(input=str(wav_path), embedding=True)[0]
+        with _voice_lock:
+            out = self.sv.generate(input=str(wav_path), embedding=True)[0]
         vec = out["spk_embedding"][0].cpu().numpy().astype(np.float64)
         return vec / np.linalg.norm(vec)
 
@@ -495,30 +522,44 @@ class Engine:
         wav_path: Path,
         known: dict[str, np.ndarray],
         tmpdir: Path,
-    ) -> None:
-        """Map cluster ids to names (voiceprint match) or A/B/C (first appearance)."""
-        letters: dict[int, str] = {}
+        previous_speaker: str = "",
+        previous_gap_ms: int = 0,
+    ) -> list[dict[str, Any]]:
+        """Label each cluster once. The prior window can only influence the opening cluster."""
+        starts: dict[Any, float] = {}
         for s in sentences:
-            if s["cluster"] not in letters:
-                letters[s["cluster"]] = chr(ord("A") + len(letters) % 26)
-
-        matched: dict[int, str] = {}
+            starts.setdefault(s["cluster"], s["start"])
         if known:
             audio, sr = sf.read(wav_path, dtype="float32")
-            for cluster in letters:
+
+        labels: dict[Any, str] = {}
+        decisions = []
+        for index, (cluster, start) in enumerate(starts.items()):
+            letter = chr(ord("A") + index % 26)
+            scores = {}
+            if known:
                 clip = self._cluster_clip(sentences, cluster, audio, sr)
-                if clip is None:
-                    continue
-                clip_path = tmpdir / f"cluster_{cluster}.wav"
-                sf.write(clip_path, clip, sr)
-                emb = self.embed(clip_path)
-                scores = {name: float(np.dot(emb, ref)) for name, ref in known.items()}
-                best = max(scores, key=scores.get)
-                if scores[best] > self.sv_threshold:
-                    matched[cluster] = best
+                if clip is not None:
+                    clip_path = tmpdir / f"cluster_{cluster}.wav"
+                    sf.write(clip_path, clip, sr)
+                    emb = self.embed(clip_path)
+                    for name, ref in known.items():
+                        score = float(np.dot(emb, ref))
+                        if np.isfinite(score):
+                            scores[name] = score
+
+            adjacent = index == 0 and 0 <= previous_gap_ms + round(start * 1000) <= CONTINUITY_GAP_MS
+            name, reason = _match_voiceprint(scores, self.sv_threshold, previous_speaker if adjacent else None)
+            labels[cluster] = name or letter
+            decisions.append({
+                "label": letter, "speaker": labels[cluster], "start": start,
+                "reason": reason if known else "no_references",
+                "scores": {key: round(score, 6) for key, score in scores.items()},
+            })
 
         for s in sentences:
-            s["speaker"] = matched.get(s["cluster"], letters[s["cluster"]])
+            s["speaker"] = labels[s["cluster"]]
+        return decisions
 
     @staticmethod
     def _cluster_clip(
@@ -726,6 +767,31 @@ def _getlist(form, name: str) -> list[Any]:
     return list(form.getlist(f"{name}[]")) + list(form.getlist(name))
 
 
+def _speaker_vectors(raw: Any, count: int) -> list[np.ndarray | None]:
+    """One optional fused vector per name. Null entries use the normal WAV."""
+    if raw is None:
+        return [None] * count
+    try:
+        rows = json.loads(str(raw))
+        if not isinstance(rows, list) or len(rows) != count:
+            raise ValueError
+        result = []
+        for row in rows:
+            if row is None:
+                result.append(None)
+                continue
+            if not isinstance(row, list) or len(row) != VOICE_DIMENSIONS:
+                raise ValueError
+            vec = np.asarray(row, dtype=np.float64)
+            norm = np.linalg.norm(vec)
+            if vec.shape != (VOICE_DIMENSIONS,) or not np.isfinite(norm) or norm < 1e-6:
+                raise ValueError
+            result.append(vec / norm)
+        return result
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise HTTPException(status_code=400, detail="Invalid speaker embeddings") from exc
+
+
 # --------------------------------------------------------------------------- app
 
 def create_app(engine: Engine, moss_url: str, refine: bool = True) -> FastAPI:
@@ -745,6 +811,34 @@ def create_app(engine: Engine, moss_url: str, refine: bool = True) -> FastAPI:
             "object": "list",
             "data": data,
         }
+
+    @app.post("/v1/voiceprints/embedding")
+    async def embedding(request: Request):
+        # Internal endpoint for the local client. Accept only canonical
+        # 2-10 second clips, no paths, arbitrary ffmpeg inputs or names.
+        raw = bytearray()
+        async for chunk in request.stream():
+            raw.extend(chunk)
+            if len(raw) > SAMPLE_RATE * 20 + 4096:
+                raise HTTPException(status_code=413, detail="Voice clip too large")
+        try:
+            info = sf.info(io.BytesIO(raw))
+            if (info.format != "WAV" or info.subtype != "PCM_16" or info.channels != 1
+                    or info.samplerate != SAMPLE_RATE or not 2 <= info.duration <= 10):
+                raise ValueError
+        except (RuntimeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail="Invalid voice clip") from exc
+
+        def extract():
+            with tempfile.TemporaryDirectory() as work:
+                path = Path(work) / "voice.wav"
+                path.write_bytes(raw)
+                vec = engine.embed(path)
+                if vec.shape != (VOICE_DIMENSIONS,) or not np.isfinite(vec).all():
+                    raise HTTPException(status_code=422, detail="Invalid voiceprint")
+                return {"model": VOICE_MODEL, "embedding": vec.tolist()}
+
+        return await run_in_threadpool(extract)
 
     @app.post("/v1/audio/transcriptions")
     async def transcriptions(request: Request):
@@ -788,6 +882,7 @@ def create_app(engine: Engine, moss_url: str, refine: bool = True) -> FastAPI:
                 detail=f"At most {engine.max_known_speakers} known speakers are supported.",
             )
 
+        vectors = _speaker_vectors(form.get("speaker_embeddings"), len(names))
         tmpdir = Path(tempfile.mkdtemp(prefix="funasr_api_"))
         suffix = Path(upload.filename or "audio.wav").suffix or ".wav"
         src_path = tmpdir / f"input{suffix}"
@@ -802,7 +897,8 @@ def create_app(engine: Engine, moss_url: str, refine: bool = True) -> FastAPI:
         def _prepare_known() -> dict[str, np.ndarray]:
             known = engine.enrolled_speakers()  # server-side DB first, request overrides
             for i, (name, raw) in enumerate(zip(names, ref_bytes)):
-                known[name] = engine.embed_reference(raw, i, tmpdir)
+                vector = vectors[i]
+                known[name] = vector if vector is not None else engine.embed_reference(raw, i, tmpdir)
             return known
 
         engine_key = model_name.lower()
@@ -820,7 +916,17 @@ def create_app(engine: Engine, moss_url: str, refine: bool = True) -> FastAPI:
         hotwords = [w.strip() for w in hotwords]
         prompt = str(form.get("prompt") or "") or None
 
-        def _run() -> tuple[list[dict[str, Any]], float]:
+        # Per-request hints from the local client. Never share history between meetings.
+        previous = str(form.get("previous_speaker") or "")
+        try:
+            previous_gap_ms = int(str(form.get("previous_speaker_gap_ms") or "0"))
+        except ValueError:
+            previous_gap_ms = -1
+        if previous not in names or not 0 <= previous_gap_ms <= CONTINUITY_GAP_MS:
+            previous = ""
+        debug = str(form.get("speaker_debug", "")).lower() == "true"
+
+        def _run() -> tuple[list[dict[str, Any]], float, list[dict[str, Any]]]:
             known = _prepare_known()
             if use_moss:
                 sentences = moss_transcribe(src_path, moss_url, language, hotwords, prompt)
@@ -834,9 +940,9 @@ def create_app(engine: Engine, moss_url: str, refine: bool = True) -> FastAPI:
                     sentences = engine.refine_segments(sentences, wav_path, tmpdir)
             else:
                 sentences = engine.transcribe(wav_path, hotwords)
-            engine.label_speakers(sentences, wav_path, known, tmpdir)
+            decisions = engine.label_speakers(sentences, wav_path, known, tmpdir, previous, previous_gap_ms)
             duration = float(sf.info(wav_path).duration)
-            return sentences, round(duration, 2)
+            return sentences, round(duration, 2), decisions
 
         def _cleanup() -> None:
             for p in tmpdir.iterdir():
@@ -846,7 +952,7 @@ def create_app(engine: Engine, moss_url: str, refine: bool = True) -> FastAPI:
         if stream:
             def generate() -> Iterator[str]:
                 try:
-                    sentences, duration = _run()
+                    sentences, duration, _ = _run()
                     for i, seg in enumerate(sentences, 1):
                         yield _sse_event({
                             "type": "transcript.text.delta",
@@ -874,7 +980,7 @@ def create_app(engine: Engine, moss_url: str, refine: bool = True) -> FastAPI:
             )
 
         try:
-            sentences, duration = await run_in_threadpool(_run)
+            sentences, duration, decisions = await run_in_threadpool(_run)
         except HTTPException:
             raise
         except Exception as exc:  # noqa: BLE001
@@ -885,6 +991,14 @@ def create_app(engine: Engine, moss_url: str, refine: bool = True) -> FastAPI:
         payload = _build_response(response_format, sentences, duration, language)
         if response_format == "text":
             return PlainTextResponse(str(payload))
+        if debug and response_format == "diarized_json":
+            # Do not expose private server-side roster scores, raw audio or embeddings.
+            for d in decisions:
+                d["scores"] = {k: v for k, v in d["scores"].items() if k in names}
+            payload["speakerDebug"] = {
+                "threshold": engine.sv_threshold, "margin": VOICEPRINT_MARGIN,
+                "maxGapMs": CONTINUITY_GAP_MS, "clusters": decisions,
+            }
         return JSONResponse({**payload, "model": model_name})
 
     return app
@@ -900,8 +1014,8 @@ def main() -> None:
         help="enroll_speaker.py JSON db; matched on every request. '' disables.",
     )
     parser.add_argument(
-        "--sv-threshold", type=float, default=0.3,
-        help="cosine similarity threshold for voiceprint matching (official wss server uses 0.2)",
+        "--sv-threshold", type=float, default=MIN_VOICEPRINT_SCORE,
+        help=f"minimum cosine similarity for an enrolled name (strictly above {MIN_VOICEPRINT_SCORE} or higher)",
     )
     parser.add_argument(
         "--speech-noise-thres", type=float, default=0.2,

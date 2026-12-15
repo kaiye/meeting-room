@@ -82,7 +82,14 @@ func TranscribeAll(ctx context.Context, c *Client, pcm []byte, language string, 
 		offsetS := float64(start) / float64(bytesPerSec)
 		chunkDurS := float64(len(chunk)) / float64(bytesPerSec)
 
-		segs, err := TranscribeWithRetry(ctx, c, EncodeWAV(chunk, SampleRate), chunkDurS, language, 3)
+		// Do not retain speaker state on a client reused for a different job.
+		request := *c
+		request.Window = WindowContext{OffsetMs: int64(offsetS * 1000)}
+		if n := len(out); n > 0 && out[n-1].WindowIdx == done-1 {
+			request.Window.PreviousSpeaker = out[n-1].Speaker
+			request.Window.PreviousEndMs = out[n-1].EndMs
+		}
+		segs, err := TranscribeWithRetry(ctx, &request, EncodeWAV(chunk, SampleRate), chunkDurS, language, 3)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()

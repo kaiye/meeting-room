@@ -1,7 +1,8 @@
 # 本地语音转写服务
 
 OpenAI `gpt-4o-transcribe-diarize` 协议兼容的本地转写服务，带**说话人分离**和**声纹识人**。
-纯 CPU 推理，数据不出内网。
+
+Meeting Room 本机客户端通过 `POST /v1/voiceprints/embedding` 提取 CAM++ 向量，缓存并融合每人最多 5 条手动标注的样本。标准客户端仍可按每人一段参考录音调用。详见[本机声纹扩展](CLIENT.md#meeting-room-本机扩展)。
 
 引擎是 **Fun-ASR-Nano-2512**（800M）。服务端保证**默认只跑这一个引擎**：漏传 `model`
 或沿用 OpenAI 官方模型名，都会落到 Nano，不会意外加载别的模型。
@@ -218,7 +219,7 @@ ipconfig getifaddr en0     # macOS 查本机 IP；Linux 用 hostname -I
 --host        默认 127.0.0.1；局域网服务改 0.0.0.0
 --port        默认 8100
 --speaker-db  服务端声纹库 JSON 路径；传 "" 关闭（推荐，见禁止事项第 4 条）
---sv-threshold        声纹匹配余弦阈值，默认 0.3
+--sv-threshold        声纹余弦相似度必须严格超过此值（默认 0.36，最低 0.36）
 --speech-noise-thres  VAD 语音/噪声阈值，默认 0.2。FunASR 原厂默认对会议远场收音过于
               激进，实测会静默丢掉约 25% 的语音；调低可保住这些语音，噪声被误识别成
               文字时向 0.6 调高

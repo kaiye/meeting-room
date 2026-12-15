@@ -14,8 +14,7 @@ import (
 
 // Speaker is an enrolled person. The row ID is their global unique userid;
 // Name is the canonical display name and Aliases (中文名/英文名/昵称) all
-// resolve to the same person during enrollment. Exactly one voiceprint
-// sample (2-10s, the latest annotation) is kept per person.
+// resolve to the same person during enrollment.
 type Speaker struct {
 	ID         string   `db:"id" json:"id"`
 	Name       string   `db:"name" json:"name"`
@@ -26,10 +25,14 @@ type Speaker struct {
 	// Display is the meeting-facing name (nickname first); computed.
 	Display   string `db:"-" json:"displayName"`
 	ClipCount int    `db:"clip_count" json:"clipCount"`
-	// SampleSeconds is the duration of the (single) newest sample.
-	SampleSeconds float64   `db:"sample_seconds" json:"sampleSeconds"`
-	CreatedAt     time.Time `db:"created_at" json:"createdAt"`
-	UpdatedAt     time.Time `db:"updated_at" json:"updatedAt"`
+	// ClipCount includes filtered clips for management. Only usable clips
+	// contribute to the voiceprint indicator and duration.
+	UsableCount     int       `db:"usable_count" json:"usableCount"`
+	OverlapCount    int       `db:"-" json:"overlapCount"`
+	FilteredReasons []string  `db:"-" json:"filteredReasons,omitempty"`
+	SampleSeconds   float64   `db:"sample_seconds" json:"sampleSeconds"`
+	CreatedAt       time.Time `db:"created_at" json:"createdAt"`
+	UpdatedAt       time.Time `db:"updated_at" json:"updatedAt"`
 }
 
 func (sp *Speaker) decodeAliases() {
@@ -107,6 +110,8 @@ func (sp *Speaker) AllNames() []string {
 	return out
 }
 
+const MaxSpeakerClips = 5
+
 // SpeakerClip is one voiceprint sample, cut from a labeled segment.
 type SpeakerClip struct {
 	ID              string    `db:"id" json:"id"`
@@ -114,6 +119,12 @@ type SpeakerClip struct {
 	AudioPath       string    `db:"audio_path" json:"-"`
 	SourceMeetingID *string   `db:"source_meeting_id" json:"sourceMeetingId,omitempty"`
 	Seconds         float64   `db:"seconds" json:"seconds"`
+	StartMs         *int64    `db:"start_ms" json:"startMs,omitempty"`
+	Digest          string    `db:"digest" json:"-"`
+	Reason          string    `db:"reason" json:"reason,omitempty"`
+	Quality         float64   `db:"quality" json:"-"`
+	Model           string    `db:"model" json:"-"`
+	Embedding       []byte    `db:"embedding" json:"-"`
 	CreatedAt       time.Time `db:"created_at" json:"createdAt"`
 }
 
@@ -124,9 +135,12 @@ func (s *Store) ListSpeakers(ctx context.Context) ([]Speaker, error) {
 	err := s.db.SelectContext(ctx, &sp, `
 		SELECT s.id, s.name, s.aliases, s.email, s.created_at, s.updated_at,
 		       (SELECT count(*) FROM speaker_clips c WHERE c.speaker_id = s.id) AS clip_count,
-		       COALESCE((SELECT seconds FROM speaker_clips c WHERE c.speaker_id = s.id
-		                 ORDER BY c.created_at DESC LIMIT 1), 0) AS sample_seconds
-		FROM speakers s ORDER BY s.updated_at DESC`)
+		       COALESCE(f.usable_count,0) AS usable_count, COALESCE(f.seconds,0) AS sample_seconds
+		FROM speakers s LEFT JOIN (
+            SELECT c.speaker_id, COUNT(*) AS usable_count, SUM(c.seconds) AS seconds
+            FROM speaker_clips c JOIN speaker_clip_features f ON f.clip_id=c.id
+            WHERE f.quality>0 GROUP BY c.speaker_id
+        ) f ON f.speaker_id=s.id ORDER BY s.updated_at DESC`)
 	for i := range sp {
 		sp[i].decodeAliases()
 	}
@@ -193,8 +207,8 @@ func (s *Store) EnsureMember(ctx context.Context, name, email string) (*Speaker,
 }
 
 // MergeMembers folds sources into target: every name they answered to
-// becomes an alias, profile gaps are filled, the newest voiceprint sample
-// wins, and their transcript labels are relabeled to the target's name.
+// becomes an alias, profile gaps are filled, and up to five distinct
+// samples move to the target along with transcript labels.
 // Returns audio paths of discarded samples for cleanup.
 func (s *Store) MergeMembers(ctx context.Context, targetID string, sourceIDs []string) ([]string, error) {
 	speakers, err := s.ListSpeakers(ctx)
@@ -245,32 +259,14 @@ func (s *Store) MergeMembers(ctx context.Context, targetID string, sourceIDs []s
 		}
 	}
 
-	// Keep only the newest sample across target + sources.
-	ids := append([]string{targetID}, sourceIDs...)
-	type clipRow struct {
-		ID        string `db:"id"`
-		AudioPath string `db:"audio_path"`
-	}
-	var clips []clipRow
-	q, args, err := sqlx.In(`SELECT id, audio_path FROM speaker_clips WHERE speaker_id IN (?) ORDER BY created_at DESC`, ids)
-	if err != nil {
-		return nil, err
-	}
-	if err := tx.SelectContext(ctx, &clips, tx.Rebind(q), args...); err != nil {
-		return nil, err
-	}
-	for i, c := range clips {
-		if i == 0 {
-			if _, err := tx.ExecContext(ctx,
-				`UPDATE speaker_clips SET speaker_id = $2 WHERE id = $1`, c.ID, targetID); err != nil {
-				return nil, err
-			}
-			continue
-		}
-		stale = append(stale, c.AudioPath)
-		if _, err := tx.ExecContext(ctx, `DELETE FROM speaker_clips WHERE id = $1`, c.ID); err != nil {
+	for _, sid := range sourceIDs {
+		if _, err := tx.ExecContext(ctx, "UPDATE speaker_clips SET speaker_id = $2 WHERE speaker_id = $1", sid, targetID); err != nil {
 			return nil, err
 		}
+	}
+	stale, err = trimSpeakerClips(ctx, tx, targetID)
+	if err != nil {
+		return nil, err
 	}
 
 	raw, err := json.Marshal(aliases)
@@ -291,19 +287,6 @@ func (s *Store) MergeMembers(ctx context.Context, targetID string, sourceIDs []s
 		}
 	}
 	return stale, tx.Commit()
-}
-
-// DeleteSpeakerClipsExcept enforces the one-sample-per-person rule: after
-// a new annotation lands, all older samples go. Returns their file paths.
-func (s *Store) DeleteSpeakerClipsExcept(ctx context.Context, speakerID, keepClipID string) ([]string, error) {
-	paths := []string{}
-	if err := s.db.SelectContext(ctx, &paths, `
-		SELECT audio_path FROM speaker_clips WHERE speaker_id = $1 AND id <> $2`, speakerID, keepClipID); err != nil {
-		return nil, err
-	}
-	_, err := s.db.ExecContext(ctx, `
-		DELETE FROM speaker_clips WHERE speaker_id = $1 AND id <> $2`, speakerID, keepClipID)
-	return paths, err
 }
 
 // UpdateSpeaker sets the member's profile: display name, nicknames,
@@ -343,25 +326,132 @@ func (s *Store) DeleteSpeaker(ctx context.Context, id string) ([]string, error) 
 	return paths, nil
 }
 
-func (s *Store) AddSpeakerClip(ctx context.Context, speakerID, audioPath, sourceMeetingID string, seconds float64) (*SpeakerClip, error) {
-	var src *string
-	if sourceMeetingID != "" {
-		src = &sourceMeetingID
-	}
-	var c SpeakerClip
-	err := s.db.GetContext(ctx, &c, `
-		INSERT INTO speaker_clips (id, speaker_id, audio_path, source_meeting_id, seconds)
-		VALUES ($1, $2, $3, $4, $5) RETURNING *`,
-		uuid.NewString(), speakerID, audioPath, src, seconds)
-	return &c, err
+// trimSpeakerClips keeps the newest distinct, quality-checked samples.
+// Caller removes the returned files only after a successful commit.
+func trimSpeakerClips(ctx context.Context, tx *sqlx.Tx, speakerID string) ([]string, error) {
+	var stale []string
+	err := tx.SelectContext(ctx, &stale, `
+        DELETE FROM speaker_clips WHERE speaker_id = $1 AND id NOT IN (
+            SELECT id FROM (
+                SELECT c.id,c.created_at,c.rowid AS seq,
+                    row_number() OVER (PARTITION BY COALESCE(NULLIF(f.digest,''),c.id)
+                        ORDER BY c.created_at DESC,c.rowid DESC) AS duplicate
+                FROM speaker_clips c LEFT JOIN speaker_clip_features f ON f.clip_id = c.id
+                WHERE c.speaker_id = $1
+            ) WHERE duplicate=1 ORDER BY created_at DESC,seq DESC LIMIT $2
+        ) RETURNING audio_path`, speakerID, MaxSpeakerClips)
+	return stale, err
 }
 
-// ListSpeakerClips returns a speaker's samples newest first (the order in
-// which they are concatenated into the request reference).
+// Store features only while the source clip still exists. Never resurrect a
+// deleted sample if extraction raced with an edit, deletion or merge.
+func (s *Store) CacheSpeakerFeatures(ctx context.Context, c SpeakerClip) error {
+	_, err := s.db.ExecContext(ctx, `
+        INSERT INTO speaker_clip_features(clip_id,digest,quality,model,embedding,reason)
+        SELECT id,$2,$3,$4,$5,$6 FROM speaker_clips WHERE id=$1
+        ON CONFLICT(clip_id) DO UPDATE SET digest=excluded.digest,quality=excluded.quality,reason=excluded.reason,
+            model=excluded.model,embedding=excluded.embedding`, c.ID, c.Digest, c.Quality, c.Model, c.Embedding, c.Reason)
+	return err
+}
+
+// HasSpeakerOverlap checks explicit overlapping transcript turns. A short
+// boundary overlap can be caused by rounding or VAD padding.
+func (s *Store) HasSpeakerOverlap(ctx context.Context, seg *TranscriptSegment, endMs int64) (bool, error) {
+	var overlap bool
+	err := s.db.GetContext(ctx, &overlap, `SELECT EXISTS(
+        SELECT 1 FROM transcript_segments WHERE meeting_id=$1 AND id<>$2
+        AND speaker IS NOT NULL AND speaker<>'' AND speaker<>COALESCE($3,'')
+        AND MIN(end_ms,$4)-MAX(start_ms,$5)>=150)`, seg.MeetingID, seg.ID, seg.Speaker, endMs, seg.StartMs)
+	return overlap, err
+}
+
+// SaveMeetingVoiceprint publishes the new sample and the meeting roster together.
+// Read the current roster under the write lock so a concurrent enrollment isn't lost.
+// Old files are only safe to remove after commit.
+func (s *Store) SaveMeetingVoiceprint(ctx context.Context, meetingID string, sp *Speaker, clip *SpeakerClip) ([]string, error) {
+	tx, err := s.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	var stale []string
+	if _, err := tx.ExecContext(ctx, `UPDATE speakers SET updated_at=datetime('now','subsec') WHERE id=$1`, sp.ID); err != nil {
+		return nil, err
+	}
+	if clip != nil {
+		// Re-labeling the same utterance must not count it twice or leave
+		// its voiceprint under the previously assigned identity.
+		if err := tx.SelectContext(ctx, &stale, `
+            DELETE FROM speaker_clips WHERE source_meeting_id=$1 AND id IN
+             (SELECT clip_id FROM speaker_clip_features WHERE start_ms=$2)
+             RETURNING audio_path`, meetingID, clip.StartMs); err != nil {
+			return nil, err
+		}
+		clip.ID = uuid.NewString()
+		if _, err := tx.ExecContext(ctx, `INSERT INTO speaker_clips(id,speaker_id,audio_path,source_meeting_id,seconds)
+            VALUES($1,$2,$3,$4,$5)`, clip.ID, sp.ID, clip.AudioPath, meetingID, clip.Seconds); err != nil {
+			return nil, err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO speaker_clip_features(clip_id,start_ms,digest,quality,model,embedding,reason)
+            VALUES($1,$2,$3,$4,$5,$6,$7)`, clip.ID, clip.StartMs, clip.Digest, clip.Quality, clip.Model, clip.Embedding, clip.Reason); err != nil {
+			return nil, err
+		}
+		extra, err := trimSpeakerClips(ctx, tx, sp.ID)
+		if err != nil {
+			return nil, err
+		}
+		stale = append(stale, extra...)
+	}
+	if err := tx.QueryRowxContext(ctx, `SELECT COUNT(*),COUNT(*) FILTER (WHERE f.quality>0),
+        COALESCE(SUM(c.seconds) FILTER (WHERE f.quality>0),0)
+        FROM speaker_clips c LEFT JOIN speaker_clip_features f ON f.clip_id=c.id
+        WHERE c.speaker_id=$1`, sp.ID).Scan(&sp.ClipCount, &sp.UsableCount, &sp.SampleSeconds); err != nil {
+		return nil, err
+	}
+
+	var raw string
+	if err := tx.GetContext(ctx, &raw, "SELECT participants FROM meetings WHERE id = $1", meetingID); err != nil {
+		return nil, err
+	}
+	var names []string
+	if err := json.Unmarshal([]byte(raw), &names); err != nil {
+		return nil, err
+	}
+	// Keep the canonical name once, even for older rosters containing aliases.
+	participants := make([]string, 0, len(names)+1)
+	added := false
+	for _, name := range names {
+		if sp.Matches(name) {
+			if added {
+				continue
+			}
+			name, added = sp.Name, true
+		}
+		participants = append(participants, name)
+	}
+	if !added {
+		participants = append(participants, sp.Name)
+	}
+	encoded, err := json.Marshal(participants)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE meetings SET participants = $2, updated_at = datetime('now','subsec') WHERE id = $1`,
+		meetingID, string(encoded)); err != nil {
+		return nil, err
+	}
+	return stale, tx.Commit()
+}
+
+// ListSpeakerClips returns a speaker's samples newest first.
 func (s *Store) ListSpeakerClips(ctx context.Context, speakerID string) ([]SpeakerClip, error) {
 	cs := []SpeakerClip{}
 	err := s.db.SelectContext(ctx, &cs, `
-		SELECT * FROM speaker_clips WHERE speaker_id = $1 ORDER BY created_at DESC`, speakerID)
+		SELECT c.*, f.start_ms,COALESCE(f.digest,'') AS digest,COALESCE(f.quality,0) AS quality,
+            COALESCE(f.model,'') AS model,f.embedding,COALESCE(f.reason,'') AS reason
+        FROM speaker_clips c LEFT JOIN speaker_clip_features f ON f.clip_id=c.id
+        WHERE c.speaker_id = $1 ORDER BY c.created_at DESC,c.rowid DESC`, speakerID)
 	return cs, err
 }
 

@@ -3,7 +3,6 @@ package api
 import (
 	"encoding/json"
 	"fmt"
-	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -14,16 +13,14 @@ import (
 
 	"github.com/kaiye/meeting-room/internal/audio"
 	"github.com/kaiye/meeting-room/internal/calendar"
+	"github.com/kaiye/meeting-room/internal/jobs"
+	"github.com/kaiye/meeting-room/internal/store"
 	"github.com/kaiye/meeting-room/internal/transcribe"
 )
 
-// Voiceprint enrollment is fully automatic from the user's point of view:
-// they click a transcript segment's speaker label and type a name; the
-// server cuts that segment's audio (clamped to the official 2-10s window)
-// out of the stored recording as the reference clip. Subsequent diarized
-// transcription requests — including the next rolling pass of a live
-// meeting — attach it as known_speaker_references[], so the service labels
-// that voice with the real name across chunks.
+// Only an explicit user annotation can enroll a sample. Enrollment makes
+// the member eligible for the following live request, without reprocessing
+// previous windows. Providers receive one reference per member.
 
 const (
 	refMinSeconds = 2.0
@@ -36,6 +33,15 @@ func (s *Server) listSpeakers(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	for i := range speakers {
+		if speakers[i].ClipCount == 0 {
+			continue
+		}
+		if _, err := jobs.ReviewSpeaker(r.Context(), s.st, &speakers[i]); err != nil {
+			writeStoreError(w, err)
+			return
+		}
+	}
 	writeJSON(w, http.StatusOK, speakers)
 }
 
@@ -44,6 +50,7 @@ func (s *Server) enrollSpeaker(w http.ResponseWriter, r *http.Request) {
 		MeetingID string `json:"meetingId"`
 		SegmentID int64  `json:"segmentId"`
 		Name      string `json:"name"`
+		LabelOnly bool   `json:"labelOnly"`
 		// ApplyAll relabels every segment in this meeting that currently
 		// carries the same speaker label as the annotated one.
 		ApplyAll bool `json:"applyAll"`
@@ -68,55 +75,94 @@ func (s *Server) enrollSpeaker(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	startS, durS, werr := refWindow(float64(seg.StartMs)/1000, float64(seg.EndMs)/1000)
-	if werr != nil {
-		writeError(w, http.StatusBadRequest, werr.Error())
-		return
+	var sample *store.SpeakerClip
+	var duration float64
+	if !body.LabelOnly {
+		startS, durS, werr := refWindow(float64(seg.StartMs)/1000, float64(seg.EndMs)/1000)
+		if werr != nil {
+			writeError(w, http.StatusUnprocessableEntity, "voiceprint:short")
+			return
+		}
+		overlap, err := s.st.HasSpeakerOverlap(r.Context(), seg, min(seg.EndMs, seg.StartMs+10000))
+		if err != nil {
+			writeStoreError(w, err)
+			return
+		}
+		var wav []byte
+		if meeting.AudioPath != nil && !s.isLiveActive(meeting.ID) {
+			wav, err = audio.ExtractClipWAV(r.Context(), *meeting.AudioPath, startS, durS)
+		} else {
+			wav, err = extractLivePCMClip(filepath.Join(s.cfg.DataDir, "meetings", meeting.ID, "live.pcm"), startS, durS)
+		}
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "截取声纹参考音频失败: "+err.Error())
+			return
+		}
+		pcm, err := transcribe.PCMFromWAV(wav)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		pcm = pcm[:min(len(pcm), 10*transcribe.SampleRate*transcribe.BytesPerSample)]
+		duration = float64(len(pcm)) / (transcribe.SampleRate * transcribe.BytesPerSample)
+		sample = &store.SpeakerClip{StartMs: &seg.StartMs, Seconds: duration}
+		if reason := jobs.InspectSample(sample, pcm); reason != "" {
+			writeError(w, http.StatusUnprocessableEntity, "voiceprint:"+reason)
+			return
+		}
+		if overlap {
+			sample.Reason = "overlap"
+		}
+		wav = transcribe.EncodeWAV(pcm, transcribe.SampleRate)
+		// Don't start a model or contact a remote provider just for labeling.
+		// If the local engine is asleep, PrepareSpeakers fills the cache once awake.
+		if ts, err := s.st.GetTranscribeSettings(r.Context()); err == nil {
+			settings := s.effectiveTranscribe(ts)
+			if settings.Mode == "local" && s.asr != nil {
+				client := transcribe.New(settings.BaseURL, settings.Model, "")
+				client.Local = true
+				jobs.EmbedSample(r.Context(), client, sample, wav)
+			}
+		}
+		dir := filepath.Join(s.cfg.DataDir, "speakers")
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			writeError(w, 500, err.Error())
+			return
+		}
+		sample.AudioPath = filepath.Join(dir, uuid.NewString()+".wav")
+		if err := os.WriteFile(sample.AudioPath, wav, 0600); err != nil {
+			writeError(w, 500, err.Error())
+			return
+		}
 	}
-	var clip []byte
-	if meeting.AudioPath != nil {
-		clip, err = audio.ExtractClipWAV(r.Context(), *meeting.AudioPath, startS, durS)
-	} else {
-		// Live recording in progress: cut straight from the raw PCM buffer.
-		clip, err = extractLivePCMClip(filepath.Join(s.cfg.DataDir, "meetings", meeting.ID, "live.pcm"), startS, durS)
-	}
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "截取声纹参考音频失败: "+err.Error())
-		return
-	}
-
-	clipDir := filepath.Join(s.cfg.DataDir, "speakers")
-	if err := os.MkdirAll(clipDir, 0o755); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	clipPath := filepath.Join(clipDir, uuid.NewString()+".wav")
-	if err := os.WriteFile(clipPath, clip, 0o644); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-
-	// Typed name resolves against canonical names AND aliases (中文名/英文
-	// 名/昵称 are the same person). One sample per person: the new
-	// annotation replaces any previous ones.
+	// Remove an uncommitted file on any failure. Evicted files remain
+	// untouched until the database transaction commits.
+	saved := false
+	defer func() {
+		if sample != nil && !saved {
+			os.Remove(sample.AudioPath)
+		}
+	}()
+	// Resolve nicknames before adding the canonical name to this meeting.
 	speaker, err := s.st.EnrollSpeakerName(r.Context(), body.Name)
 	if err != nil {
-		os.Remove(clipPath)
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	newClip, err := s.st.AddSpeakerClip(r.Context(), speaker.ID, clipPath, meeting.ID, durS)
-	if err != nil {
-		os.Remove(clipPath)
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	if oldPaths, err := s.st.DeleteSpeakerClipsExcept(r.Context(), speaker.ID, newClip.ID); err != nil {
-		log.Printf("api: prune old clips for %s: %v", speaker.Name, err)
-	} else {
-		for _, p := range oldPaths {
-			os.Remove(p)
+	if sample != nil && speaker.ClipCount > 0 {
+		if _, err := jobs.ReviewSpeaker(r.Context(), s.st, speaker); err != nil {
+			writeStoreError(w, err)
+			return
 		}
+	}
+	stale, err := s.st.SaveMeetingVoiceprint(r.Context(), meeting.ID, speaker, sample)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	saved = true
+	for _, p := range stale {
+		os.Remove(p)
 	}
 	oldLabel := ""
 	if seg.Speaker != nil {
@@ -153,23 +199,38 @@ func (s *Server) enrollSpeaker(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"speaker": speaker, "clipSeconds": durS, "renamed": renamed, "scope": scope})
+	writeJSON(w, http.StatusOK, map[string]any{"speaker": speaker, "clipSeconds": duration, "renamed": renamed, "scope": scope})
 }
 
-// serveSpeakerSample streams the speaker's single (newest) voiceprint
-// sample — exactly what transcription requests carry.
+// Preview the newest usable clear clip. Suspected overlap is a fallback.
 func (s *Server) serveSpeakerSample(w http.ResponseWriter, r *http.Request) {
-	clips, err := s.st.ListSpeakerClips(r.Context(), mux.Vars(r)["id"])
-	if err != nil || len(clips) == 0 {
-		writeError(w, http.StatusNotFound, "该说话人还没有声纹样本")
+	clips, err := jobs.ReviewSpeaker(r.Context(), s.st, &store.Speaker{ID: mux.Vars(r)["id"]})
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	path := ""
+	for _, c := range clips {
+		if c.Quality <= 0 {
+			continue
+		}
+		if path == "" || c.Reason == "" {
+			path = c.AudioPath
+		}
+		if c.Reason == "" {
+			break
+		}
+	}
+	if path == "" {
+		writeError(w, http.StatusNotFound, "该说话人没有可用声纹样本")
 		return
 	}
 	w.Header().Set("Content-Type", "audio/wav")
-	http.ServeFile(w, r, clips[0].AudioPath)
+	http.ServeFile(w, r, path)
 }
 
 func (s *Server) listSpeakerClips(w http.ResponseWriter, r *http.Request) {
-	clips, err := s.st.ListSpeakerClips(r.Context(), mux.Vars(r)["id"])
+	clips, err := jobs.ReviewSpeaker(r.Context(), s.st, &store.Speaker{ID: mux.Vars(r)["id"]})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -306,6 +367,12 @@ func (s *Server) mergeMembers(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "targetId 和 sourceIds 不能为空")
 		return
 	}
+	for _, id := range append(body.SourceIDs, body.TargetID) {
+		if _, err := jobs.ReviewSpeaker(r.Context(), s.st, &store.Speaker{ID: id}); err != nil {
+			writeStoreError(w, err)
+			return
+		}
+	}
 	stale, err := s.st.MergeMembers(r.Context(), body.TargetID, body.SourceIDs)
 	if err != nil {
 		writeStoreError(w, err)
@@ -332,8 +399,7 @@ func (s *Server) deleteSpeaker(w http.ResponseWriter, r *http.Request) {
 
 // refWindow validates a segment's span as a voiceprint sample: under 2s is
 // rejected (too short to be reliable), over 10s is truncated to the first
-// 10 seconds — experiments showed longer references do NOT improve
-// recognition, so exactly one 2-10s sample is kept per person.
+// 10 seconds for compatibility with remote services.
 func refWindow(segStartS, segEndS float64) (startS, durS float64, err error) {
 	durS = segEndS - segStartS
 	if durS < refMinSeconds {

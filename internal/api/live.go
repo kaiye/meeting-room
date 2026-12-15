@@ -219,7 +219,7 @@ func (s *Server) handleLive(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	settings := jobs.ResolveTranscribe(ts, s.cfg)
-	if rt, err := jobs.RuntimeForSettings(ctx, s.cfg, s.st, nil, settings); err == nil {
+	if rt, err := jobs.RuntimeForSettings(ctx, s.cfg, s.st, settings); err == nil {
 		liveChunkSeconds = rt.LiveChunkSeconds
 		// 录音开始时在后台提前按需拉起本机 ASR 引擎，等首个分块凑齐时服务已就绪。
 		if rt.Local {
@@ -241,6 +241,7 @@ func (s *Server) handleLive(w http.ResponseWriter, r *http.Request) {
 	lookbackBytes := min(10*bytesPerSec, chunkBytes/2)
 
 	pcmBytes, rolledBytes := resumeBytes, resumeBytes
+	session := liveTranscription{settings: settings, firstWindow: resumeWindow}
 	windowIdx := resumeWindow // serial per meeting: rollingBusy guarantees ordering
 	rollingBusy := make(chan struct{}, 1)
 
@@ -297,7 +298,7 @@ func (s *Server) handleLive(w http.ResponseWriter, r *http.Request) {
 					windowIdx++
 					go func() {
 						defer func() { <-rollingBusy }()
-						s.rollingTranscribe(meeting.ID, pcmPath, from, to, language, idx, &settings)
+						s.rollingTranscribe(meeting.ID, pcmPath, from, to, language, idx, &session)
 					}()
 				default:
 				}
@@ -325,7 +326,7 @@ done:
 		rollingBusy <- struct{}{}
 		defer func() { <-rollingBusy }()
 		defer s.markLive(meeting.ID, false)
-		s.finalizeLive(meeting.ID, dir, pcmPath, rolledBytes, pcmBytes, language, tailIdx, &settings)
+		s.finalizeLive(meeting.ID, dir, pcmPath, rolledBytes, pcmBytes, language, tailIdx, &session)
 	}()
 	conn.WriteJSON(map[string]string{"type": "stopped", "meetingId": meeting.ID})
 }
@@ -354,10 +355,15 @@ func liveCutPoint(f *os.File, rolled, total, chunkBytes, maxBytes, lookbackBytes
 	return 0
 }
 
+type liveTranscription struct {
+	settings    store.TranscribeSettings
+	firstWindow int
+}
+
 // rollingTranscribe runs one pass over a byte range of the growing PCM
 // file. After retries, a failed window becomes a gap segment so the
 // transcript shows the hole instead of silently missing minutes.
-func (s *Server) rollingTranscribe(meetingID, pcmPath string, from, to int64, language string, windowIdx int, settings *store.TranscribeSettings) {
+func (s *Server) rollingTranscribe(meetingID, pcmPath string, from, to int64, language string, windowIdx int, session *liveTranscription) {
 	ctx := context.Background()
 	bytesPerSec := float64(transcribe.SampleRate * transcribe.BytesPerSample)
 	offsetS := float64(from) / bytesPerSec
@@ -399,16 +405,12 @@ func (s *Server) rollingTranscribe(meetingID, pcmPath string, from, to int64, la
 		}})
 	}
 
-	var participants []string
-	if m, err := s.st.GetMeeting(ctx, meetingID); err == nil {
-		participants = m.Participants
-	}
 	var rt *jobs.Runtime
 	var err error
-	if settings != nil {
-		rt, err = jobs.RuntimeForSettings(ctx, s.cfg, s.st, participants, *settings)
+	if session != nil {
+		rt, err = jobs.RuntimeForSettings(ctx, s.cfg, s.st, session.settings)
 	} else {
-		rt, err = jobs.LoadRuntime(ctx, s.cfg, s.st, participants)
+		rt, err = jobs.LoadRuntime(ctx, s.cfg, s.st)
 	}
 	if err != nil {
 		fail(err)
@@ -426,6 +428,16 @@ func (s *Server) rollingTranscribe(meetingID, pcmPath string, from, to int64, la
 		return
 	}
 
+	rt.Client.Window.OffsetMs = int64(offsetS * 1000)
+	if rt.Local && session != nil && windowIdx > session.firstWindow {
+		name, endMs, err := s.st.LastWindowSpeaker(ctx, meetingID, windowIdx-1)
+		if err != nil {
+			log.Printf("live: read previous speaker: %v", err)
+		} else {
+			rt.Client.Window.PreviousSpeaker = name
+			rt.Client.Window.PreviousEndMs = endMs
+		}
+	}
 	rt.Client.Debug = func(info map[string]any) {
 		info["kind"] = "live"
 		info["windowIdx"] = windowIdx
@@ -441,6 +453,9 @@ func (s *Server) rollingTranscribe(meetingID, pcmPath string, from, to int64, la
 			return
 		}
 	}
+	if m, err := s.st.GetMeeting(ctx, meetingID); err == nil {
+		jobs.PrepareSpeakers(ctx, s.st, rt.Client, m)
+	}
 	log.Printf("live: rolling pass meeting %s, %.0fs-%.0fs (%d speaker refs)",
 		meetingID, offsetS, offsetS+durS, len(rt.Client.Speakers))
 	segs, err := transcribe.TranscribeWithRetry(ctx, rt.Client,
@@ -455,7 +470,7 @@ func (s *Server) rollingTranscribe(meetingID, pcmPath string, from, to int64, la
 // finalizeLive transcribes whatever tail the rolling passes have not
 // covered yet, persists the recording as a WAV (for playback and manual
 // retranscription), and marks the meeting completed.
-func (s *Server) finalizeLive(meetingID, dir, pcmPath string, rolledBytes, pcmBytes int64, language string, tailWindowIdx int, settings *store.TranscribeSettings) {
+func (s *Server) finalizeLive(meetingID, dir, pcmPath string, rolledBytes, pcmBytes int64, language string, tailWindowIdx int, session *liveTranscription) {
 	ctx := context.Background()
 	if pcmBytes == 0 {
 		log.Printf("live: meeting %s received no audio", meetingID)
@@ -468,7 +483,7 @@ func (s *Server) finalizeLive(meetingID, dir, pcmPath string, rolledBytes, pcmBy
 		return
 	}
 	if pcmBytes > rolledBytes {
-		s.rollingTranscribe(meetingID, pcmPath, rolledBytes, pcmBytes, language, tailWindowIdx, settings)
+		s.rollingTranscribe(meetingID, pcmPath, rolledBytes, pcmBytes, language, tailWindowIdx, session)
 	}
 
 	durationS := float64(pcmBytes) / float64(transcribe.SampleRate*transcribe.BytesPerSample)

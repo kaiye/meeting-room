@@ -7,12 +7,10 @@ package jobs
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
-	"os"
 	"strings"
 	"time"
 
@@ -143,19 +141,17 @@ func ResolveTranscribe(ts store.TranscribeSettings, cfg config.Config) store.Tra
 	return ts
 }
 
-// LoadRuntime is shared by the batch worker and the live-recording handler.
-// participants (when non-empty) limits which enrolled voiceprints ride
-// along — the per-meeting roster beats "4 most recent" for >4-person teams.
-func LoadRuntime(ctx context.Context, cfg config.Config, st *store.Store, participants []string) (*Runtime, error) {
+// LoadRuntime resolves service settings. Attach references after local startup,
+// so existing samples can be embedded before the first request.
+func LoadRuntime(ctx context.Context, cfg config.Config, st *store.Store) (*Runtime, error) {
 	ts, err := st.GetTranscribeSettings(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return RuntimeForSettings(ctx, cfg, st, participants, ResolveTranscribe(ts, cfg))
+	return RuntimeForSettings(ctx, cfg, st, ResolveTranscribe(ts, cfg))
 }
 
-func RuntimeForSettings(ctx context.Context, cfg config.Config, st *store.Store, participants []string, ts store.TranscribeSettings) (*Runtime, error) {
-
+func RuntimeForSettings(ctx context.Context, cfg config.Config, st *store.Store, ts store.TranscribeSettings) (*Runtime, error) {
 	if ts.Mode == "local" {
 		ready := false
 		for _, m := range asr.Catalog {
@@ -169,12 +165,7 @@ func RuntimeForSettings(ctx context.Context, cfg config.Config, st *store.Store,
 		}
 	}
 	client := transcribe.New(ts.BaseURL, ts.Model, ts.APIKey)
-	speakers, err := st.ListSpeakers(ctx)
-	if err != nil {
-		log.Printf("worker: list speakers: %v", err)
-	}
-	pcms := loadSpeakerPCMs(ctx, st, speakers, participants)
-	client.Speakers = refsFor(pcms, client.Official())
+	client.Local = ts.Mode == "local"
 	// Hotwords carry glossary terms only — person names proved ineffective
 	// as ASR bias; name normalization happens LLM-side via the roster
 	// injected into the summary prompt instead.
@@ -215,80 +206,12 @@ func glossaryTerms(glossary string) []string {
 	return terms
 }
 
-type speakerPCM struct {
-	name string
-	pcm  []byte
-}
-
-// loadSpeakerPCMs loads each participant's single voiceprint sample (the
-// newest annotation, 2-10s — experiments showed longer references do not
-// help). No participants selected = no voiceprints: the service then
-// returns raw letter labels instead of guessing absent people's names.
-func loadSpeakerPCMs(ctx context.Context, st *store.Store, speakers []store.Speaker, participants []string) []speakerPCM {
-	if len(participants) == 0 {
-		return nil
-	}
-	wanted := map[string]bool{}
-	for _, name := range participants {
-		wanted[name] = true
-	}
-	out := make([]speakerPCM, 0, 16)
-	for _, sp := range speakers {
-		if len(out) == 16 { // local service hard limit
-			break
-		}
-		match := wanted[sp.Name]
-		for _, a := range sp.Aliases {
-			match = match || wanted[a]
-		}
-		if !match {
-			continue
-		}
-		clips, err := st.ListSpeakerClips(ctx, sp.ID)
-		if err != nil || len(clips) == 0 {
-			continue
-		}
-		wav, err := os.ReadFile(clips[0].AudioPath) // newest first
-		if err != nil {
-			log.Printf("worker: speaker %q sample unreadable: %v", sp.Name, err)
-			continue
-		}
-		pcm, err := transcribe.PCMFromWAV(wav)
-		if err != nil || len(pcm) == 0 {
-			continue
-		}
-		// Meetings label people by nickname, so that's what the service is
-		// told to return.
-		out = append(out, speakerPCM{name: sp.DisplayName(), pcm: pcm})
-	}
-	return out
-}
-
-// refsFor turns samples into request references; samples are already
-// capped at 10s so both local services and the official API accept them.
-func refsFor(pcms []speakerPCM, official bool) []transcribe.SpeakerRef {
-	_ = official
-	capBytes := 10 * transcribe.SampleRate * transcribe.BytesPerSample
-	refs := make([]transcribe.SpeakerRef, 0, len(pcms))
-	for _, sp := range pcms {
-		pcm := sp.pcm
-		if len(pcm) > capBytes {
-			pcm = pcm[:capBytes]
-		}
-		refs = append(refs, transcribe.SpeakerRef{
-			Name:    sp.name,
-			DataURL: "data:audio/wav;base64," + base64.StdEncoding.EncodeToString(transcribe.EncodeWAV(pcm, transcribe.SampleRate)),
-		})
-	}
-	return refs
-}
-
 func (w *Worker) transcribeMeeting(ctx context.Context, job *store.Job) (err error) {
 	meeting, err := w.st.GetMeeting(ctx, job.MeetingID)
 	if err != nil {
 		return err
 	}
-	rt, err := LoadRuntime(ctx, w.cfg, w.st, meeting.Participants)
+	rt, err := LoadRuntime(ctx, w.cfg, w.st)
 	if err != nil {
 		return err
 	}
@@ -318,6 +241,7 @@ func (w *Worker) transcribeMeeting(ctx context.Context, job *store.Job) (err err
 	if err := client.Healthy(ctx); err != nil {
 		return err
 	}
+	PrepareSpeakers(ctx, w.st, client, meeting)
 	w.progress(ctx, job, 10, "转录服务已就绪,开始转录")
 
 	language := ""
