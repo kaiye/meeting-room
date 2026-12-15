@@ -3,6 +3,7 @@
 package api
 
 import (
+	"context"
 	_ "embed"
 	"encoding/json"
 	"errors"
@@ -182,6 +183,32 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// ReadyForUpdate is queried only by the native host before installing an update.
+// A stale "recording" database row is not a live session.
+func (s *Server) ReadyForUpdate(ctx context.Context) bool {
+	if s.HasActiveLive() {
+		return false
+	}
+	busy := false
+	s.applyingRevisions.Range(func(_, _ any) bool { busy = true; return false })
+	if busy {
+		return false
+	}
+	s.modelMu.Lock()
+	for _, download := range s.downloads {
+		if download.State == "downloading" {
+			busy = true
+			break
+		}
+	}
+	s.modelMu.Unlock()
+	if busy {
+		return false
+	}
+	pending, err := s.st.HasPendingJobs(ctx)
+	return err == nil && !pending
 }
 
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {

@@ -571,6 +571,13 @@ func (s *Store) FinishJob(ctx context.Context, id, status string, jobErr error) 
 	return err
 }
 
+// HasPendingJobs includes both transcription and summarization for desktop updates.
+func (s *Store) HasPendingJobs(ctx context.Context) (bool, error) {
+	var pending bool
+	err := s.db.GetContext(ctx, &pending, `SELECT EXISTS(SELECT 1 FROM jobs WHERE status IN ('queued','running'))`)
+	return pending, err
+}
+
 // HasActiveTranscribeJobs 判断队列中是否仍有排队或运行中的转录任务。
 func (s *Store) HasActiveTranscribeJobs(ctx context.Context) (bool, error) {
 	var n int

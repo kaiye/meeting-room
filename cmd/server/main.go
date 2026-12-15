@@ -71,6 +71,9 @@ func main() {
 			}
 			if r.URL.Path == "/healthz" {
 				w.Header().Set("X-Meeting-Room-Instance", instance)
+				if r.URL.Query().Get("update") == "1" && apiSrv.ReadyForUpdate(r.Context()) {
+					w.Header().Set("X-Meeting-Room-Idle", "1")
+				}
 			}
 			next.ServeHTTP(w, r)
 		})
