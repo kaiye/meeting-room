@@ -10,7 +10,9 @@ Record a meeting or import an audio file, review a timestamped transcript by spe
 
 Requires macOS 15 or later. Open the DMG, drag **Meeting Room** into **Applications**, then launch it. The current release is ad-hoc signed and has not been notarized by Apple. If macOS blocks the first launch, open **System Settings → Privacy & Security → Open Anyway** after trying to open the app.
 
-The 0.2.0 installer is about 22 MB and includes FFmpeg and the web server. You can use a remote provider immediately with your credentials. The first local model download also installs the shared inference runtime (about 327 MB). The app handles both downloads without a separate Python or Homebrew installation.
+The 0.2.1 installer is about 23 MB and includes FFmpeg and the web server. You can use a remote provider immediately with your credentials. The first local model download also installs the shared inference runtime (about 327 MB). The app handles both downloads without a separate Python or Homebrew installation.
+
+**Upgrading from 0.2.0 or earlier?** Quit Meeting Room and replace the app in Applications with the one from the DMG. Starting with 0.2.1, **Settings → About** shows the version, release notes and update controls. The desktop app checks GitHub daily by default without a login. You can enable automatic downloads and installation on quit. Updates wait for recordings and processing tasks to finish. Your meeting library and downloaded models stay in place.
 
 ## Transcribe your first meeting
 
