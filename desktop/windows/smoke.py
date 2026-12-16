@@ -67,7 +67,11 @@ def exercise(pw):
             if i == 39 or proc.poll() is not None:
                 raise
             time.sleep(.5)
-    page = until(lambda: next((p for p in browser.contexts[0].pages if "127.0.0.1:18351" in p.url), None))
+    context = browser.contexts[0]
+    # Pump Playwright's event loop while Electron waits for the server.
+    page = context.pages[0] if context.pages else context.wait_for_event("page", timeout=45000)
+    page.on("pageerror", lambda err: print("Renderer error", err, flush=True))
+    page.wait_for_url("http://127.0.0.1:18351/**", timeout=45000)
     page.set_viewport_size({"width":1366, "height":685})
     page.set_default_timeout(15000)
     page.locator(".mr-pass-cta").wait_for()
@@ -132,7 +136,7 @@ def exercise(pw):
     assert not api("asr/stop","POST")["running"]
     assert api("asr/start","POST")["running"]
     print("Local engine restarted successfully", flush=True)
-    page.evaluate("window.close()")
+    page.evaluate("setTimeout(() => window.close(), 50)")
     proc.wait(25)
 
 
@@ -146,6 +150,9 @@ try:
                 page.screenshot(path=str(out / "failed.png"))
             raise
 finally:
+    failure = home / "Meeting Room/startup-error.log"
+    if failure.exists():
+        print(failure.read_text(encoding="utf-8"))
     log = home / "Meeting Room/server.log"
     if log.exists():
         print(log.read_text(encoding="utf-8", errors="replace")[-3000:])

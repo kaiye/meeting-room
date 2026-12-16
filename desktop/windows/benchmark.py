@@ -32,7 +32,7 @@ print(f"Load + reference {time.perf_counter()-start:.2f}s")
 for i in range(5):
     start = time.perf_counter()
     with TemporaryDirectory() as work:
-        segments = model.refine_segments(model.transcribe_cpu(wav), wav, Path(work))
+        segments = model.refine_segments(model.transcribe_cpu(wav, "zh"), wav, Path(work))
         decisions = model.label_speakers(segments, wav, known, Path(work))
         assert segments and any(d["speaker"] == "Test" for d in decisions), decisions
     elapsed = time.perf_counter() - start

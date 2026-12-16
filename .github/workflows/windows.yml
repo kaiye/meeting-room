@@ -50,6 +50,7 @@ jobs:
         run: |
           Get-CimInstance Win32_Processor | Select-Object Name,NumberOfLogicalProcessors
           python -m pip install --only-binary=:all: -r desktop/windows/requirements.txt psutil
+          python -m unittest discover -s asr-service -p "test*.py"
           python desktop/windows/benchmark.py
       - uses: actions/upload-artifact@v4
         with:

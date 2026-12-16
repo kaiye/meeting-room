@@ -165,6 +165,7 @@ async function launch() {
 function fail(err) {
   if (quitting) return
   quitting=true
+  try { fs.writeFileSync(path.join(root,'startup-error.log'), String(err.stack || err)) } catch {}
   dialog.showErrorBox('Meeting Room',err.message + '\n' + logFile)
   server?.stdin?.end()
   app.quit()

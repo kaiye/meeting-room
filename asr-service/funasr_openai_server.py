@@ -795,13 +795,14 @@ def _speaker_vectors(raw: Any, count: int) -> list[np.ndarray | None]:
 
 # --------------------------------------------------------------------------- app
 
-def create_app(engine: Engine, moss_url: str, refine: bool = True) -> FastAPI:
+def create_app(engine: Engine, moss_url: str, refine: bool = True, *,
+               cpu_model: str | None = None, voice_model: str = VOICE_MODEL) -> FastAPI:
     app = FastAPI(title="funasr-openai-compat")
 
     @app.get("/v1/models")
     def models():
-        if hasattr(engine, "model_id"):
-            return {"object": "list", "data": [{"id": engine.model_id, "object": "model", "owned_by": "sherpa-onnx"}]}
+        if cpu_model:
+            return {"object": "list", "data": [{"id": cpu_model, "object": "model", "owned_by": "sherpa-onnx"}]}
         data = [
             {"id": "gpt-4o-transcribe-diarize", "object": "model", "owned_by": "funasr"},
             {"id": "funasr-paraformer-diarize", "object": "model", "owned_by": "funasr"},
@@ -839,7 +840,7 @@ def create_app(engine: Engine, moss_url: str, refine: bool = True) -> FastAPI:
                 vec = engine.embed(path)
                 if vec.shape != (VOICE_DIMENSIONS,) or not np.isfinite(vec).all():
                     raise HTTPException(status_code=422, detail="Invalid voiceprint")
-                return {"model": getattr(engine, "voice_model", VOICE_MODEL), "embedding": vec.tolist()}
+                return {"model": voice_model, "embedding": vec.tolist()}
 
         return await run_in_threadpool(extract)
 
@@ -867,7 +868,7 @@ def create_app(engine: Engine, moss_url: str, refine: bool = True) -> FastAPI:
             )
         stream = str(form.get("stream") or "").lower() in {"1", "true", "yes"}
         model_name = str(form.get("model") or "fun-asr-nano-diarize")
-        if hasattr(engine, "model_id") and model_name != engine.model_id:
+        if cpu_model and model_name != cpu_model:
             raise HTTPException(status_code=400, detail="Unsupported local model")
         language = str(form.get("language")) if form.get("language") else None
         # prompt / temperature / chunking_strategy: accepted for protocol
@@ -933,7 +934,7 @@ def create_app(engine: Engine, moss_url: str, refine: bool = True) -> FastAPI:
 
         def _run() -> tuple[list[dict[str, Any]], float, list[dict[str, Any]]]:
             known = _prepare_known()
-            if hasattr(engine, "model_id"):
+            if cpu_model:
                 sentences = engine.transcribe_cpu(wav_path, language)
                 sentences = engine.refine_segments(sentences, wav_path, tmpdir)
             elif use_moss:
