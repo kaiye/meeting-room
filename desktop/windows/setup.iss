@@ -1,10 +1,11 @@
 [Setup]
 AppId=com.kaiye.meetingroom
 AppName=Meeting Room
-AppVersion=0.2.3
+AppVersion=0.2.3-webview2.1
 AppPublisher=kaiye
 AppPublisherURL=https://github.com/kaiye/meeting-room
-VersionInfoVersion=0.2.3.0
+VersionInfoVersion=0.2.3.1
+AppMutex=Local\com.kaiye.meetingroom
 DefaultDirName={localappdata}\Programs\Meeting Room
 DefaultGroupName=Meeting Room
 UninstallDisplayIcon={app}\Meeting Room.exe
@@ -16,7 +17,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.19041
 WizardStyle=modern
-Compression=lzma2/fast
+Compression=lzma2/normal
 SolidCompression=yes
 DisableProgramGroupPage=yes
 CloseApplications=no

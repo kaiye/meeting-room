@@ -15,7 +15,10 @@ import (
 )
 
 func runtimeReady() bool {
-	if os.Getenv("MEETING_ROOM_DESKTOP") == "" || asr.WindowsDesktop() {
+	if asr.WindowsDesktop() {
+		return asr.WindowsRuntimeReady()
+	}
+	if os.Getenv("MEETING_ROOM_DESKTOP") == "" {
 		return true
 	}
 	dir := os.Getenv("MEETING_ROOM_ASR_DIR")
@@ -26,9 +29,10 @@ func runtimeReady() bool {
 }
 
 type downloadStatus struct {
-	Stage string `json:"-"`
-	State string `json:"state"`
-	Error string `json:"error,omitempty"`
+	RuntimeBytes, RuntimeTotal int64  `json:"-"`
+	Stage                      string `json:"-"`
+	State                      string `json:"state"`
+	Error                      string `json:"error,omitempty"`
 }
 
 type installProgress struct {
@@ -45,6 +49,10 @@ type installProgress struct {
 func modelProgress(m asr.LocalModel, fallback downloadStatus) installProgress {
 	p := installProgress{downloadStatus: fallback, Stage: fallback.Stage}
 	if fallback.State == "downloading" && fallback.Stage == "runtime" {
+		if asr.WindowsDesktop() {
+			p.Bytes, p.Total = fallback.RuntimeBytes, fallback.RuntimeTotal
+			return p
+		}
 		dir := os.Getenv("MEETING_ROOM_ASR_DIR")
 		lock, _ := os.ReadFile(filepath.Join(dir, "runtime.lock"))
 		if fields := strings.Fields(string(lock)); len(fields) == 2 {
@@ -112,10 +120,20 @@ func (s *Server) installModel(w http.ResponseWriter, r *http.Request) {
 			go func(m asr.LocalModel) {
 				s.runtimeMu.Lock()
 				if !runtimeReady() {
-					out, err := exec.Command("/bin/bash", filepath.Join(s.cfg.ASRDir, "install-runtime.sh")).CombinedOutput()
+					var out []byte
+					var err error
+					if asr.WindowsDesktop() {
+						err = asr.InstallWindowsRuntime(s.cfg.ASRDir, func(done, total int64) {
+							s.modelMu.Lock()
+							s.downloads[m.ID] = downloadStatus{State: "downloading", Stage: "runtime", RuntimeBytes: done, RuntimeTotal: total}
+							s.modelMu.Unlock()
+						})
+					} else {
+						out, err = exec.Command("/bin/bash", filepath.Join(s.cfg.ASRDir, "install-runtime.sh")).CombinedOutput()
+					}
 					if err != nil {
 						s.modelMu.Lock()
-						s.downloads[m.ID] = downloadStatus{State: "failed", Error: strings.TrimSpace(string(out)) + " (" + err.Error() + ")"}
+						s.downloads[m.ID] = downloadStatus{State: "failed", Error: strings.TrimSpace(string(out) + " " + err.Error())}
 						s.modelMu.Unlock()
 						s.runtimeMu.Unlock()
 						return
@@ -123,6 +141,11 @@ func (s *Server) installModel(w http.ResponseWriter, r *http.Request) {
 				}
 				s.runtimeMu.Unlock()
 				s.modelMu.Lock()
+				if asr.WindowsDesktop() && asr.Installed(m) {
+					s.downloads[m.ID] = downloadStatus{State: "installed"}
+					s.modelMu.Unlock()
+					return
+				}
 				s.downloads[m.ID] = downloadStatus{State: "downloading"}
 				s.modelMu.Unlock()
 				cmd := exec.Command(asr.Python(s.cfg.ASRDir), filepath.Join(s.cfg.ASRDir, "install_model.py"), m.Hub, m.Repository, asr.Manifest(m.ID))

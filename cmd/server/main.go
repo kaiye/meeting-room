@@ -21,6 +21,12 @@ import (
 )
 
 func main() {
+	if len(os.Args) == 4 && os.Args[1] == "--copy-library" && asr.WindowsDesktop() {
+		if err := store.CopyLibrary(os.Args[2], os.Args[3]); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	cfg := config.FromEnv()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

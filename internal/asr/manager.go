@@ -71,7 +71,10 @@ func (m *Manager) Managed() bool {
 	}
 	files := []string{"start.sh", "stop.sh", ".venv/bin/python"}
 	if WindowsDesktop() {
-		files = []string{"python.exe", "cpu_asr.py"}
+		if !WindowsRuntimeReady() {
+			return false
+		}
+		files = []string{"cpu_asr.py"}
 	}
 	for _, rel := range files {
 		if fi, err := os.Stat(filepath.Join(m.dir, rel)); err != nil || fi.IsDir() {

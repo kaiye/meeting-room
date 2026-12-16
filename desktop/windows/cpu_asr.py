@@ -10,6 +10,8 @@ import soundfile as sf
 import uvicorn
 from fastapi.responses import Response
 
+# Embedded Python uses a private ._pth and ignores the script directory.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from funasr_openai_server import Engine, MIN_VOICEPRINT_SCORE, SAMPLE_RATE, create_app
 
 

@@ -1,10 +1,19 @@
 name: Windows x64
 on:
   push:
-    branches: [build/windows-v0.2.3]
+    branches: [build/windows-webview2]
 permissions:
   contents: read
 jobs:
+  shell:
+    runs-on: windows-2022
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compile WebView2 and WASAPI host
+        run: dotnet build desktop/windows/MeetingRoom.csproj -c Release -p:Platform=x64
   audio:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -58,7 +67,7 @@ jobs:
           path: out/Meeting Room 测试/zh.wav
           retention-days: 1
   desktop:
-    needs: [audio, cpu]
+    needs: [shell, audio, cpu]
     runs-on: windows-2022
     timeout-minutes: 25
     env:
@@ -92,6 +101,8 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm test
           pnpm build
+      - name: Test library migration and runtime verification
+        run: go test ./internal/store ./internal/asr -run 'TestCopyLibrary|TestRuntime'
       - name: Create per-user installer
         run: |
           python -m pip install psutil playwright
@@ -102,7 +113,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $installer = Get-Item out/Meeting-Room-Windows-x64-Setup.exe
           $version = $installer.VersionInfo
-          if ("$($version.FileMajorPart).$($version.FileMinorPart).$($version.FileBuildPart).$($version.FilePrivatePart)" -ne '0.2.3.0') { throw "Unexpected installer version" }
+          if ("$($version.FileMajorPart).$($version.FileMinorPart).$($version.FileBuildPart).$($version.FilePrivatePart)" -ne '0.2.3.1') { throw "Unexpected installer version" }
           Write-Output "Installer SHA256 $((Get-FileHash $installer.FullName -Algorithm SHA256).Hash) bytes $($installer.Length)"
       - uses: actions/upload-artifact@v4
         if: always()

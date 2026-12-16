@@ -510,6 +510,7 @@
   "其中 {0} 位有声纹样本,一并删除。": "Voiceprints for {0} members will also be deleted.",
   "；闲置 {0} 分钟自动释放": "; stops after {0} idle minutes",
   "(共 {0} 处)": " ({0} occurrences)",
+  "正在重连系统音频，当前仅录制麦克风。": "Reconnecting system audio. Only the microphone is being recorded.",
   "请在设置中管理本机模型": "Manage local models in Settings",
   "姓名": "Name",
   "姓名、昵称、邮箱均会用于标注说话人与日历参会人自动匹配。": "Names, nicknames and email are used to match speakers and calendar attendees.",

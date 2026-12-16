@@ -19,9 +19,12 @@ sample = out / "zh.wav"
 assert sample.is_file()
 # Keep non-system Python installations and FFmpeg out of the test's PATH.
 env = {**os.environ, "LOCALAPPDATA": str(home), "PATH": r"C:\Windows\System32;C:\Windows"}
-proc = subprocess.Popen([exe, "--remote-debugging-port=19827", "--use-fake-device-for-media-stream",
-                        "--use-file-for-fake-audio-capture=" + str(sample)],
-                        env=env, cwd=install)
+assert not list(install.rglob("python.exe"))
+env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = (
+    '--remote-debugging-port=19827 --use-fake-device-for-media-stream --use-fake-ui-for-media-stream '
+    f'--use-file-for-fake-audio-capture="{sample}"'
+)
+proc = subprocess.Popen([exe], env=env, cwd=install)
 root = psutil.Process(proc.pid)
 peak = 0
 
@@ -59,16 +62,16 @@ def until(check, timeout=60):
 
 def exercise(pw):
     global page
-    for i in range(40):
+    for i in range(150):
         try:
             browser = pw.chromium.connect_over_cdp("http://127.0.0.1:19827", timeout=3000)
             break
         except Exception:
-            if i == 39 or proc.poll() is not None:
+            if i == 149 or proc.poll() is not None or (home / "Meeting Room/startup-error.log").exists():
                 raise
             time.sleep(.5)
     context = browser.contexts[0]
-    # Pump Playwright's event loop while Electron waits for the server.
+    # The shell navigates to the local origin after checking server identity.
     page = context.pages[0] if context.pages else context.wait_for_event("page", timeout=45000)
     page.on("pageerror", lambda err: print("Renderer error", err, flush=True))
     page.wait_for_url("http://127.0.0.1:18351/**", timeout=45000)
@@ -76,7 +79,8 @@ def exercise(pw):
     page.set_default_timeout(15000)
     page.locator(".mr-pass-cta").wait_for()
     page.get_by_text("Mic + system audio", exact=True).first.wait_for()
-    assert not page.evaluate("window.require || window.process")
+    assert page.evaluate("window.meetingRoomWindows === true && !window.require && !window.process")
+    assert not list(home.rglob("python.exe")), "launch eagerly fetched Python"
     print("Window loaded", memory(), "MiB", page.locator("body").inner_text()[:300], flush=True)
     for width, height in [(1093, 539), (1366, 685)]:
         page.set_viewport_size({"width":width, "height":height})
@@ -91,13 +95,16 @@ def exercise(pw):
     row, = api("asr/models")
     assert row["available"] and row["state"] != "installed", row
     api(f"asr/models/{model}/install", "POST")
+    stages = set()
 
     def installed():
         row, = api("asr/models")
         assert row["state"] != "failed", row
+        if row.get("stage"): stages.add(row["stage"])
         return row["state"] == "installed"
 
     until(installed, 300)
+    assert "runtime" in stages and list(home.rglob("python.exe")), stages
     print("Downloaded and verified", api("asr/models"), flush=True)
     # Import 10 minutes through the normal multipart and background job path.
     long = out / "long.m4a"
@@ -143,7 +150,10 @@ def exercise(pw):
     assert not api("asr/stop","POST")["running"]
     assert api("asr/start","POST")["running"]
     print("Local engine restarted successfully", flush=True)
-    page.evaluate("setTimeout(() => window.close(), 50)")
+    import ctypes
+    hwnd = ctypes.windll.user32.FindWindowW(None, "Meeting Room")
+    assert hwnd
+    ctypes.windll.user32.PostMessageW(hwnd, 0x10, 0, 0)
     proc.wait(25)
 
 

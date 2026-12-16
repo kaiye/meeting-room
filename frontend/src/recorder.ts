@@ -1,4 +1,4 @@
-import { desktopBridge, isWindowsDesktop } from './desktopBridge'
+import { desktopBridge, isWindowsDesktop, startLoopback } from './desktopBridge'
 import { ui } from './i18n'
 // 浏览器实时录音采集器：麦克风（+ 可选标签页音频）-> AudioWorklet 混音 -> 16kHz s16le 重采样 -> WebSocket 上行。
 // 作为全局单一权威状态源，通过 subscribe / useRecorder() 驱动 TopBar、RecordingView 与 MeetingDetails 实时同步，
@@ -54,6 +54,12 @@ export class Recorder {
   private ws: WebSocket | null = null
   private audioCtx: AudioContext | null = null
   private streams: MediaStream[] = []
+  private loopbackNode: AudioWorkletNode | null = null
+  private stopLoopback: (() => void) | null = null
+  private loopbackWarning = (lost: boolean) => {
+    this.captureWarning = lost ? ui("正在重连系统音频，当前仅录制麦克风。") : ''
+    this.emit()
+  }
   private timer: number | null = null
   private heartbeatTimer: number | null = null
   private stopFallbackTimer: number | null = null
@@ -140,6 +146,10 @@ export class Recorder {
 
   // 立即释放所有本地媒体轨道、AudioContext 与定时器，确保麦克风占用零残留。
   private releaseMedia() {
+    this.stopLoopback?.()
+    this.stopLoopback = null
+    this.loopbackNode = null
+    this.captureWarning = ''
     if (this.timer !== null) {
       clearInterval(this.timer)
       this.timer = null
@@ -236,6 +246,7 @@ export class Recorder {
     let ws: WebSocket | null = null
     let audioCtx: AudioContext | null = null
     let workletUrl: string | null = null
+    let releaseLoopback: (() => void) | null = null
 
     try {
       if (desktopBridge) {
@@ -252,14 +263,20 @@ export class Recorder {
         throw new Error(ui("录音启动已取消"))
       }
 
-      if (opts.tabAudio) {
+      if (opts.tabAudio && !isWindowsDesktop) {
         const tab = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true })
-        if (isWindowsDesktop) tab.getVideoTracks().forEach((track) => track.stop())
         if (tab.getAudioTracks().length) acquiredStreams.push(tab)
-        else {
-          tab.getTracks().forEach((t) => t.stop())
-          if (isWindowsDesktop) throw new Error(ui("系统音频不可用，请检查输出设备或改用仅麦克风录音。"))
-        }
+        else tab.getTracks().forEach((t) => t.stop())
+      }
+      audioCtx = new AudioContext()
+      workletUrl = URL.createObjectURL(new Blob([workletCode], { type: 'application/javascript' }))
+      await audioCtx.audioWorklet.addModule(workletUrl)
+      const node = new AudioWorkletNode(audioCtx, 'pcm-capture', { numberOfOutputs: 0 })
+      if (opts.tabAudio && isWindowsDesktop && seq === this.sessionSeq) {
+        try { releaseLoopback = await startLoopback(audioCtx, node, this.loopbackWarning) }
+        catch { throw new Error(ui("系统音频不可用，请检查输出设备或改用仅麦克风录音。")) }
+        this.stopLoopback = releaseLoopback
+        this.loopbackNode = node
       }
       if (seq !== this.sessionSeq) {
         throw new Error(ui("录音启动已取消"))
@@ -320,10 +337,6 @@ export class Recorder {
         throw new Error(ui("录音启动已取消"))
       }
 
-      audioCtx = new AudioContext()
-      workletUrl = URL.createObjectURL(new Blob([workletCode], { type: 'application/javascript' }))
-      await audioCtx.audioWorklet.addModule(workletUrl)
-      const node = new AudioWorkletNode(audioCtx, 'pcm-capture', { numberOfOutputs: 0 })
       for (const st of acquiredStreams) {
         const tracks = st.getAudioTracks()
         if (tracks.length) audioCtx.createMediaStreamSource(new MediaStream(tracks)).connect(node)
@@ -407,6 +420,7 @@ export class Recorder {
       return meetingId
     } catch (e: unknown) {
       // 启动阶段任意异常必须立即释放所有已申请的麦克风轨道和连接，严防泄露。
+      releaseLoopback?.()
       acquiredStreams.forEach((st) => st.getTracks().forEach((t) => t.stop()))
       if (audioCtx) audioCtx.close().catch(() => {})
       if (workletUrl) URL.revokeObjectURL(workletUrl)
@@ -439,7 +453,11 @@ export class Recorder {
   async pause() {
     if (desktopBridge) { await desktopBridge.postMessage({action:'pause'}); return }
     if (this.state !== 'recording' || !this.audioCtx) return
+    this.stopLoopback?.()
+    this.stopLoopback = null
+    this.captureWarning = ''
     await this.audioCtx.suspend()
+    if (this.state !== 'recording') return
     this.pausedAt = Date.now()
     this.state = 'paused'
     this.emit()
@@ -448,7 +466,16 @@ export class Recorder {
   async resume() {
     if (desktopBridge) { await desktopBridge.postMessage({action:'resume'}); return }
     if (this.state !== 'paused' || !this.audioCtx) return
+    if (this.loopbackNode) {
+      const node = this.loopbackNode
+      let stop: () => void
+      try { stop = await startLoopback(this.audioCtx, node, this.loopbackWarning) }
+      catch { throw new Error(ui("系统音频不可用，请检查输出设备或改用仅麦克风录音。")) }
+      if (node !== this.loopbackNode) { stop(); return }
+      this.stopLoopback = stop
+    }
     await this.audioCtx.resume()
+    if (this.state !== 'paused') return
     this.pausedTotal += Date.now() - this.pausedAt
     this.lastVoiceTs = Date.now()
     this.state = 'recording'

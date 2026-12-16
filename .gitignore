@@ -9,3 +9,8 @@ node_modules/
 /desktop/build/
 
 /desktop/__pycache__/
+
+/desktop/windows/bin/
+/desktop/windows/obj/
+/desktop/windows/__pycache__/
+/out/

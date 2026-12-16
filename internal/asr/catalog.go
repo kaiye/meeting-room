@@ -33,7 +33,7 @@ func WindowsDesktop() bool {
 
 func Python(dir string) string {
 	if WindowsDesktop() {
-		return filepath.Join(dir, "python.exe")
+		return filepath.Join(runtimeDir(), "python.exe")
 	}
 	return filepath.Join(dir, ".venv", "bin", "python")
 }
@@ -53,7 +53,7 @@ var Catalog = []LocalModel{
 func (m LocalModel) Available(dir string) bool {
 	if os.Getenv("MEETING_ROOM_DESKTOP") != "" {
 		if WindowsDesktop() {
-			fi, err := os.Stat(Python(dir))
+			fi, err := os.Stat(filepath.Join(dir, "install_model.py"))
 			return m.ID == SenseVoice && err == nil && !fi.IsDir()
 		}
 		return runtime.GOOS == "darwin" && runtime.GOARCH == "arm64"
@@ -82,6 +82,9 @@ func Installed(m LocalModel) bool {
 		return false
 	}
 	if m.ID == SenseVoice {
+		if WindowsDesktop() && !WindowsRuntimeReady() {
+			return false
+		}
 		for _, file := range []string{"model.int8.onnx", "tokens.txt", "campplus.onnx", "vad.onnx"} {
 			if info, err := os.Stat(filepath.Join(string(path), file)); err != nil || info.Size() == 0 {
 				return false
