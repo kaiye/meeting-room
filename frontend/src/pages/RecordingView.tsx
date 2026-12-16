@@ -1,4 +1,4 @@
-import { systemAudio } from '../desktopBridge'
+import { systemAudio, isWindowsDesktop } from '../desktopBridge'
 import { ui, useLanguage } from '../i18n'
 // Ciel 自解释会议工作台：左侧今日行程白瓷浮卡 + 右侧随会议生命周期自动切换的三态主卡（会议归档卡 / 待录日程卡 / 即时会议卡）。
 import {
@@ -872,7 +872,7 @@ export default function RecordingView() {
               /* ========== 形态 B & C：待录日程准备卡 / 空白即时会议卡 ========== */
               <div
                 key={`ready-${activeEvent?.uid ?? 'instant'}-${forceNewForEvent ? 'fresh' : 'std'}`}
-                className="mr-porcelain mr-card-swap m-auto w-full max-w-[700px] space-y-6 p-7"
+                className={`mr-porcelain mr-card-swap m-auto w-full max-w-[700px] space-y-6 p-7 ${isWindowsDesktop ? 'mr-win-ready' : ''}`}
               >
                 <div>
                   <div className="flex items-center justify-between gap-3">

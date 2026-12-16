@@ -857,3 +857,23 @@ textarea {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* Reserve space for recording controls on 768p Windows work areas, including
+   at 125% display scaling. Keep the full-size layout on larger displays. */
+.mr-win-ready input[placeholder] { width: 9.25rem; }
+@media (max-height: 810px) {
+  .mr-porcelain.mr-win-ready { padding: 16px 24px; }
+  .mr-porcelain.mr-win-ready > div + div { margin-top: 12px; }
+  .mr-win-ready > div > .grid { margin-top: 10px; }
+  .mr-win-ready > .border-t { padding-top: 12px; }
+  .mr-win-ready #meeting-context-input { height: 72px; padding-block: 9px; }
+  .mr-win-ready .mr-ciel-pass { padding: 16px 20px; }
+  .mr-win-ready .mr-pass-divider.grid { margin-top: 10px; padding-block: 10px; }
+  .mr-win-ready .mr-pass-divider.flex { padding-top: 12px; }
+  .mr-win-ready .mr-pass-divider .mr-display-num { font-size: 20px; }
+}
+@media (max-height: 655px) {
+  .mr-win-ready > div > .grid { display: none; }
+  .mr-win-ready .mr-pass-divider.grid { display: none; }
+  .mr-win-ready .mr-pass-divider.flex { margin-top: 12px; }
+}

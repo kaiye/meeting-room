@@ -78,7 +78,14 @@ def exercise(pw):
     page.get_by_text("Mic + system audio", exact=True).first.wait_for()
     assert not page.evaluate("window.require || window.process")
     print("Window loaded", memory(), "MiB", page.locator("body").inner_text()[:300], flush=True)
-    page.screenshot(path=str(out / "home.png"))
+    for width, height in [(1093, 539), (1366, 685)]:
+        page.set_viewport_size({"width":width, "height":height})
+        page.wait_for_timeout(400)
+        assert page.locator(".mr-pass-cta").evaluate("""el => {
+          const b=el.getBoundingClientRect()
+          return b.bottom<=window.innerHeight && el.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2))
+        }""")
+        page.screenshot(path=str(out / f"home-{width}.png"))
     model = "sensevoice-int8-diarize"
     assert api("settings")["transcribe"]["model"] == model
     row, = api("asr/models")
