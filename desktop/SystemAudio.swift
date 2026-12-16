@@ -9,7 +9,10 @@ final class SystemAudio {
     private var proc: AudioDeviceIOProcID?
     private var started = false
 
-    static func start(output: AVAudioFormat, receive: @escaping (UnsafeBufferPointer<Int16>) -> Void) throws -> SystemAudio {
+    private var listeners: [(AudioObjectID, AudioObjectPropertyAddress, AudioObjectPropertyListenerBlock)] = []
+
+    static func start(output: AVAudioFormat, receive: @escaping (UnsafeBufferPointer<Int16>) -> Void,
+                      onError: @escaping () -> Void) throws -> SystemAudio {
         let capture = SystemAudio()
         let description = CATapDescription(monoGlobalTapButExcludeProcesses: [])
         description.name = "Meeting Room – System audio"
@@ -36,18 +39,34 @@ final class SystemAudio {
             ]],
         ]
         try check(AudioHardwareCreateAggregateDevice(spec as CFDictionary, &capture.device))
-        let conversion = PCMConversion(converter: converter, outputFormat: output, receive: receive)
+        let conversion = PCMConversion(converter: converter, outputFormat: output, onError: onError, receive: receive)
         try check(AudioDeviceCreateIOProcIDWithBlock(&capture.proc, capture.device,
-                                                     DispatchQueue(label: "meeting-room.zoom-pcm")) { _, input, _, _, _ in
+                                                     DispatchQueue(label: "meeting-room.system-pcm")) { _, input, _, _, _ in
             guard let buffer = AVAudioPCMBuffer(pcmFormat: format, bufferListNoCopy: input, deallocator: nil) else { return }
             conversion.append(buffer)
         })
         try check(AudioDeviceStart(capture.device, capture.proc))
         capture.started = true
+        // Zoom's shared computer sound can switch to a virtual output device.
+        // Rebuild only this tap if the output route or its PCM format changes.
+        capture.observe(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultOutputDevice, onError)
+        capture.observe(capture.tap, kAudioTapPropertyFormat, onError)
         return capture
     }
 
+    private func observe(_ id: AudioObjectID, _ selector: AudioObjectPropertySelector, _ changed: @escaping () -> Void) {
+        var address = Self.property(selector)
+        let block: AudioObjectPropertyListenerBlock = { _, _ in changed() }
+        if AudioObjectAddPropertyListenerBlock(id, &address, .main, block) == noErr {
+            listeners.append((id, address, block))
+        }
+    }
+
     deinit {
+        for (id, property, block) in listeners {
+            var address = property
+            AudioObjectRemovePropertyListenerBlock(id, &address, .main, block)
+        }
         if let proc {
             if started { AudioDeviceStop(device, proc) }
             AudioDeviceDestroyIOProcID(device, proc)

@@ -37,7 +37,7 @@ GOCACHE="$build/cache/go" go build -trimpath -o "$res/meeting-room-server" ./cmd
 (cd frontend && ./node_modules/.bin/tsc --noEmit && ./node_modules/.bin/vite build --outDir "$res/web")
 swiftc -target arm64-apple-macos15 -swift-version 5 -O -parse-as-library -module-cache-path "$build/cache/swift" \
   -F "$sdk" -framework Sparkle -Xlinker -rpath -Xlinker @executable_path/../Frameworks \
-  desktop/{App,DesktopUpdates,LiveRecorder,SystemAudio,SummaryExport,MeetingStorage}.swift -o "$contents/MacOS/MeetingRoom"
+  desktop/{App,DesktopUpdates,LiveRecorder,RecordingAudio,SystemAudio,SummaryExport,MeetingStorage}.swift -o "$contents/MacOS/MeetingRoom"
 cp desktop/Info.plist "$contents"
 node scripts/desktop-icon.cjs "$res/MeetingRoom.icns"
 cp "$audio/ffmpeg" "$res"

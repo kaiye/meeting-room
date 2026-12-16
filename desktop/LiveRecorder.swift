@@ -14,14 +14,12 @@ final class LiveRecorder {
     }
     private(set) var title = ""
     private(set) var meetingID = ""
-    private var engine: AVAudioEngine?
-    private var systemCapture: AnyObject?
-    private var systemPCM: SystemPCM?
+    private var audio: RecordingAudio?
+    private var audioMonitor: Task<Void, Never>?
     private var socket: URLSessionWebSocketTask?
     private var frames: AsyncStream<Data>.Continuation?
     private var sender: Task<Void, Never>?
     private var watchdog: Task<Void, Never>?
-    private var inputObserver: NSObjectProtocol?
     var onChange: (() -> Void)?
     var onEvent: (([String: Any]) -> Void)?
 
@@ -33,25 +31,14 @@ final class LiveRecorder {
             guard await AVCaptureDevice.requestAccess(for: .audio) else {
                 throw Failure(desktopText("Allow Meeting Room in System Settings → Privacy & Security → Microphone.", "请在系统设置 → 隐私与安全性 → 麦克风中授权 Meeting Room"))
             }
-            let engine = AVAudioEngine()
-            let input = engine.inputNode
-            let format = input.outputFormat(forBus: 0)
-            guard format.sampleRate > 0, format.channelCount > 0,
-                  let pcm = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000,
-                                          channels: 1, interleaved: true),
-                  let converter = AVAudioConverter(from: format, to: pcm) else {
-                throw Failure(desktopText("Could not read microphone audio.", "无法读取麦克风音频"))
-            }
-            let mix: SystemPCM?
-            if options["systemAudio"] as? Bool == true {
-                guard #available(macOS 14.2, *) else { throw Failure(desktopText("System audio recording requires macOS 14.2 or later.", "采集系统声音需要 macOS 14.2 或更新版本")) }
-                let samples = SystemPCM()
-                systemCapture = try SystemAudio.start(output: pcm, receive: samples.append)
-                systemPCM = samples
-                mix = samples
-            } else {
-                mix = nil
-            }
+            let (stream, continuation) = AsyncStream.makeStream(of: Data.self, bufferingPolicy: .bufferingOldest(64))
+            frames = continuation
+            let capture = RecordingAudio(systemAudio: options["systemAudio"] as? Bool == true, deliver: { data in
+                if case .dropped = continuation.yield(data) { continuation.finish() }
+            })
+            capture.onWarning = { [weak self] message in self?.onEvent?(["captureWarning": message]) }
+            audio = capture
+            try capture.prepare()
             let ws = URLSession.shared.webSocketTask(with: url)
             socket = ws
             ws.resume()
@@ -67,29 +54,14 @@ final class LiveRecorder {
             }
             watchdog?.cancel()
             meetingID = id
-            let (stream, continuation) = AsyncStream.makeStream(of: Data.self, bufferingPolicy: .bufferingOldest(64))
-            frames = continuation
-            self.engine = engine
-            let capture = PCMConversion(converter: converter, outputFormat: pcm, onError: {
-                continuation.finish()
-            }) { samples in
-                let data = mix?.mix(samples) ?? Data(buffer: samples)
-                if case .dropped = continuation.yield(data) { continuation.finish() }
-            }
-            input.installTap(onBus: 0, bufferSize: 4096, format: format) { buffer, _ in
-                capture.append(buffer)
-            }
-            inputObserver = NotificationCenter.default.addObserver(
-                forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
-            ) { [weak self] _ in
-                Task { @MainActor in
-                    guard let self, self.state == .recording || self.state == .paused else { return }
-                    self.stop()
-                    self.emitError(desktopText("The audio device changed. Saving the recording.", "音频设备已变更，正在保存已录制的内容"))
+            capture.begin()
+            audioMonitor = Task { [weak capture] in
+                while !Task.isCancelled {
+                    do { try await Task.sleep(nanoseconds: 100_000_000) } catch { return }
+                    guard let capture else { return }
+                    capture.tick()
                 }
             }
-            mix?.setEnabled(true)
-            try engine.start()
             state = .recording
             sender = Task { [weak self] in
                 guard let self else { return }
@@ -125,16 +97,14 @@ final class LiveRecorder {
 
     func pause() {
         guard state == .recording else { return }
-        engine?.pause()
-        systemPCM?.setEnabled(false)
+        audio?.stop()
         state = .paused
         emitState()
     }
 
     func resume() throws {
         guard state == .paused else { return }
-        try engine?.start()
-        systemPCM?.setEnabled(true)
+        audio?.begin()
         state = .recording
         emitState()
     }
@@ -149,14 +119,10 @@ final class LiveRecorder {
     }
 
     private func stopCapture() {
-        if let inputObserver { NotificationCenter.default.removeObserver(inputObserver) }
-        inputObserver = nil
-        engine?.stop()
-        engine?.inputNode.removeTap(onBus: 0)
-        engine = nil
-        systemPCM?.setEnabled(false)
-        systemCapture = nil
-        systemPCM = nil
+        audioMonitor?.cancel()
+        audioMonitor = nil
+        audio?.stop()
+        audio = nil
     }
 
     private func armTimeout(_ socket: URLSessionWebSocketTask, seconds: UInt64) {
@@ -266,6 +232,13 @@ final class PCMConversion: @unchecked Sendable {
     }
 
     func append(_ input: AVAudioPCMBuffer) {
+        let expected = converter.inputFormat
+        guard input.format.sampleRate > 0, input.format.sampleRate == expected.sampleRate,
+              input.format.channelCount == expected.channelCount, input.format.commonFormat == expected.commonFormat,
+              input.format.isInterleaved == expected.isInterleaved else {
+            onError()
+            return
+        }
         let ratio = outputFormat.sampleRate / input.format.sampleRate
         let capacity = AVAudioFrameCount(ceil(Double(input.frameLength) * ratio)) + 32
         guard let output = AVAudioPCMBuffer(pcmFormat: outputFormat, frameCapacity: capacity) else { return }
@@ -287,10 +260,14 @@ final class PCMConversion: @unchecked Sendable {
 
 final class SystemPCM {
     private let lock = NSLock()
-    private var ring = [Int16](repeating: 0, count: 4096)
+    private var ring: [Int16]
     private var head = 0
     private var count = 0
     private var enabled = false
+
+    init(capacity: Int = 4096) {
+        ring = [Int16](repeating: 0, count: capacity)
+    }
 
     func setEnabled(_ value: Bool) {
         lock.lock()

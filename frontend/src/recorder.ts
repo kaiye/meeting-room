@@ -32,6 +32,7 @@ export interface RecorderSnapshot {
   meetingTitle: string
   isResume: boolean
   error: string
+  captureWarning?: string
 }
 
 // 录音中关闭或刷新标签页会中断采集，先弹浏览器拦截提示避免误关。
@@ -46,6 +47,7 @@ export class Recorder {
   meetingTitle = ''
   isResume = false
   error = ''
+  private captureWarning = ''
 
   // 用于长时间静音提醒：每次采到有效音量即刷新时间戳。
   private lastVoiceTs = 0
@@ -75,8 +77,10 @@ export class Recorder {
   constructor() {
     if (!desktopBridge) return
     window.addEventListener('meeting-room-native-recording', event => {
-      const {state, meetingId, error, voice} = (event as CustomEvent<Partial<RecorderSnapshot> & { voice?: boolean }>).detail
+      const {state, meetingId, error, voice, captureWarning} = (event as CustomEvent<Partial<RecorderSnapshot> & { voice?: boolean }>).detail
       if (voice) { this.lastVoiceTs = Date.now(); return }
+      if (typeof captureWarning === 'string') this.captureWarning = captureWarning
+      if (state === 'idle' || state === 'paused' || state === 'stopping') this.captureWarning = ''
       if (error) this.error = error
       if (state === 'idle') {
         this.finishSession(this.sessionSeq, meetingId ?? this.meetingId, true, this.error)
@@ -110,13 +114,15 @@ export class Recorder {
       meetingTitle: this.meetingTitle,
       isResume: this.isResume,
       error: this.error,
+      captureWarning: this.captureWarning,
     }
     this.listeners.forEach((fn) => fn())
   }
 
   clearError() {
-    if (!this.error) return
+    if (!this.error && !this.captureWarning) return
     this.error = ''
+    this.captureWarning = ''
     this.emit()
   }
 
