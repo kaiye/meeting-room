@@ -42,11 +42,15 @@ run([bin_dir / "ffmpeg.exe", "-version"], check=True)
 bootstrap = bin_dir / "MicrosoftEdgeWebview2Setup.exe"
 run(["curl.exe", "-fsSL", "--retry", "3", "-o", bootstrap,
      "https://go.microsoft.com/fwlink/p/?LinkId=2124703"], check=True)
-run(["powershell.exe", "-NoProfile", "-Command",
-     "$s = Get-AuthenticodeSignature -LiteralPath $env:BOOTSTRAP; "
+# Use the runner's PowerShell edition and let it discover its own security
+# module instead of inheriting a different edition's PSModulePath.
+env = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
+run([shutil.which("pwsh.exe") or "powershell.exe", "-NoProfile", "-Command",
+     "$ErrorActionPreference = 'Stop'; $s = Get-AuthenticodeSignature -LiteralPath $env:BOOTSTRAP; "
+     "Write-Output ($s.Status.ToString() + ' ' + $s.SignerCertificate.Subject); "
      "if ($s.Status -ne 'Valid' -or $s.SignerCertificate.Subject -notmatch 'CN=Microsoft Corporation,') "
      "{ throw 'Invalid WebView2 bootstrapper signature' }"],
-    env={**os.environ, "BOOTSTRAP": str(bootstrap)}, check=True)
+    env={**env, "BOOTSTRAP": str(bootstrap)}, check=True)
 assert bootstrap.stat().st_size < 5 * 2**20
 
 # Keep app-local CRT libraries for Python native extensions on clean Windows.

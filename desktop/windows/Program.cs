@@ -258,6 +258,7 @@ namespace MeetingRoom
             var web = view.CoreWebView2;
             var cookie = web.CookieManager.CreateCookie("meetingRoom", instance, "127.0.0.1", "/");
             cookie.IsHttpOnly = true;
+            cookie.IsSecure = false; // The authenticated server only listens on HTTP loopback.
             cookie.SameSite = CoreWebView2CookieSameSiteKind.Strict;
             web.CookieManager.AddOrUpdateCookie(cookie);
             web.Settings.AreHostObjectsAllowed = false;

@@ -60,6 +60,7 @@ export class Recorder {
     this.captureWarning = lost ? ui("正在重连系统音频，当前仅录制麦克风。") : ''
     this.emit()
   }
+  private flushSamples: (() => void) | null = null
   private timer: number | null = null
   private heartbeatTimer: number | null = null
   private stopFallbackTimer: number | null = null
@@ -146,6 +147,7 @@ export class Recorder {
 
   // 立即释放所有本地媒体轨道、AudioContext 与定时器，确保麦克风占用零残留。
   private releaseMedia() {
+    this.flushSamples = null
     this.stopLoopback?.()
     this.stopLoopback = null
     this.loopbackNode = null
@@ -275,6 +277,7 @@ export class Recorder {
       if (opts.tabAudio && isWindowsDesktop && seq === this.sessionSeq) {
         try { releaseLoopback = await startLoopback(audioCtx, node, this.loopbackWarning) }
         catch { throw new Error(ui("系统音频不可用，请检查输出设备或改用仅麦克风录音。")) }
+        if (seq !== this.sessionSeq) throw new Error(ui("录音启动已取消"))
         this.stopLoopback = releaseLoopback
         this.loopbackNode = node
       }
@@ -343,7 +346,7 @@ export class Recorder {
       }
 
       node.port.onmessage = (e) => {
-        if (seq !== this.sessionSeq) return
+        if (seq !== this.sessionSeq || this.audioCtx !== audioCtx) return
         const b = e.data as Float32Array
         for (let i = 0; i < b.length; i += 16) {
           if (Math.abs(b[i]) > 0.02) {
@@ -359,7 +362,7 @@ export class Recorder {
 
       const ratio = audioCtx.sampleRate / 16000
       const activeWs = ws
-      this.timer = window.setInterval(() => {
+      this.flushSamples = () => {
         if (seq !== this.sessionSeq) return
         const outLen = Math.floor((this.floatBuf.length - 1) / ratio)
         if (outLen <= 0 || activeWs.readyState !== WebSocket.OPEN) return
@@ -373,7 +376,8 @@ export class Recorder {
         }
         this.floatBuf = this.floatBuf.slice(Math.ceil(outLen * ratio))
         activeWs.send(out.buffer)
-      }, 500)
+      }
+      this.timer = window.setInterval(this.flushSamples, 500)
 
       // 定时心跳，确保暂停录音期间 WebSocket 不会触发服务端超时断开。
       this.heartbeatTimer = window.setInterval(() => {
@@ -503,6 +507,8 @@ export class Recorder {
       return
     }
 
+    // Send the last partial chunk before the stop frame.
+    this.flushSamples?.()
     // 立刻停掉本地麦克风与音频管线，确保系统麦克风指示灯瞬间熄灭。
     this.releaseMedia()
     this.state = 'stopping'
