@@ -1,0 +1,53 @@
+name: Windows x64
+on:
+  push:
+    branches: [build/windows-v0.2.2]
+permissions:
+  contents: read
+jobs:
+  audio:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/cache@v4
+        id: audio-cache
+        with:
+          key: ffmpeg-x64-${{ hashFiles('desktop/windows/ffmpeg.sh', 'scripts/ffmpeg.sha256') }}
+          path: |
+            out/audio/*.exe
+            out/audio/*.txt
+            out/audio/*.sh
+      - if: steps.audio-cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y gcc-mingw-w64-x86-64-win32
+          bash desktop/windows/ffmpeg.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: audio-x64
+          path: |
+            out/audio/*.exe
+            out/audio/*.txt
+            out/audio/*.sh
+          retention-days: 3
+  cpu:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Benchmark local transcription and speaker matching
+        env:
+          PYTHONUTF8: "1"
+          OPENBLAS_NUM_THREADS: "1"
+        run: |
+          Get-CimInstance Win32_Processor | Select-Object Name,NumberOfLogicalProcessors
+          python -m pip install --only-binary=:all: -r desktop/windows/requirements.txt psutil
+          python desktop/windows/benchmark.py

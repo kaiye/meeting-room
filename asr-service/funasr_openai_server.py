@@ -164,7 +164,8 @@ def ffmpeg_to_16k(src: Path, dst: Path) -> None:
     proc = subprocess.run(
         ["ffmpeg", "-y", "-loglevel", "error", "-i", str(src),
          "-ac", "1", "-ar", str(SAMPLE_RATE), str(dst)],
-        capture_output=True, text=True,
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     if proc.returncode != 0:
         raise HTTPException(status_code=400, detail=f"Could not decode audio: {proc.stderr.strip()[:300]}")
@@ -799,6 +800,8 @@ def create_app(engine: Engine, moss_url: str, refine: bool = True) -> FastAPI:
 
     @app.get("/v1/models")
     def models():
+        if hasattr(engine, "model_id"):
+            return {"object": "list", "data": [{"id": engine.model_id, "object": "model", "owned_by": "sherpa-onnx"}]}
         data = [
             {"id": "gpt-4o-transcribe-diarize", "object": "model", "owned_by": "funasr"},
             {"id": "funasr-paraformer-diarize", "object": "model", "owned_by": "funasr"},
@@ -836,7 +839,7 @@ def create_app(engine: Engine, moss_url: str, refine: bool = True) -> FastAPI:
                 vec = engine.embed(path)
                 if vec.shape != (VOICE_DIMENSIONS,) or not np.isfinite(vec).all():
                     raise HTTPException(status_code=422, detail="Invalid voiceprint")
-                return {"model": VOICE_MODEL, "embedding": vec.tolist()}
+                return {"model": getattr(engine, "voice_model", VOICE_MODEL), "embedding": vec.tolist()}
 
         return await run_in_threadpool(extract)
 
@@ -864,6 +867,8 @@ def create_app(engine: Engine, moss_url: str, refine: bool = True) -> FastAPI:
             )
         stream = str(form.get("stream") or "").lower() in {"1", "true", "yes"}
         model_name = str(form.get("model") or "fun-asr-nano-diarize")
+        if hasattr(engine, "model_id") and model_name != engine.model_id:
+            raise HTTPException(status_code=400, detail="Unsupported local model")
         language = str(form.get("language")) if form.get("language") else None
         # prompt / temperature / chunking_strategy: accepted for protocol
         # compatibility; Paraformer has no use for them.
@@ -928,7 +933,10 @@ def create_app(engine: Engine, moss_url: str, refine: bool = True) -> FastAPI:
 
         def _run() -> tuple[list[dict[str, Any]], float, list[dict[str, Any]]]:
             known = _prepare_known()
-            if use_moss:
+            if hasattr(engine, "model_id"):
+                sentences = engine.transcribe_cpu(wav_path, language)
+                sentences = engine.refine_segments(sentences, wav_path, tmpdir)
+            elif use_moss:
                 sentences = moss_transcribe(src_path, moss_url, language, hotwords, prompt)
             elif use_qwen3:
                 sentences = engine.transcribe_qwen3(wav_path, language, hotwords)
