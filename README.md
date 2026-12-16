@@ -16,9 +16,9 @@ The macOS installer is about 23 MB and includes FFmpeg and the web server. You c
 
 ## Install on Windows
 
-**[Download the Windows x64 installer](https://github.com/kaiye/meeting-room/releases/latest/download/Meeting-Room-Windows-x64-Setup.exe)** · [Windows guide](https://github.com/kaiye/meeting-room/blob/build/windows-v0.2.3/desktop/windows/README.md)
+**[Windows x64 preview builds](https://github.com/kaiye/meeting-room/actions?query=branch%3Abuild%2Fwindows-webview2)** · [Windows guide](desktop/windows/README.md)
 
-The unsigned preview supports Windows 10 version 2004 or later and Windows 11 on x64 PCs. Run the installer as your usual user. Download SenseVoice Small INT8 and its supporting models in **Settings → Transcription** for local CPU transcription, or configure a remote service. Download updates manually from GitHub Releases.
+The unsigned preview supports Windows 10 version 2004 or later and Windows 11 on x64 PCs. Download the **Windows-x64** artifact from a successful run, unzip it and run the installer as your usual user. First launch installs Microsoft WebView2 if needed. Remote transcription works without Python. For local CPU transcription, **Settings → Transcription** downloads the runtime (about 50 MB) and SenseVoice Small INT8 with its supporting models (about 195 MB).
 
 ## Transcribe your first meeting
 
@@ -43,7 +43,7 @@ Choose **Apply revisions** to update the current notes. Corrections and deletion
 - Local transcription caches CAM++ voiceprints on the device and combines usable samples, giving more weight to annotations from this meeting. Suspected overlap reduces a sample’s weight when clearer speech is available. Compatible remote diarization services receive one clip per selected speaker, prioritizing clear speech, then this meeting and audio quality. The app keeps the vectors on your device.
 - Local transcription requires a similarity score above 0.36 to assign a name. Weak or ambiguous matches keep a letter such as A, B or C. Letters only identify speakers within one audio chunk. Open **View transcription requests** in a meeting to see the candidates, combined sample counts, skipped references, scores and matching decisions.
 - Subscribe to an iCal (.ics) calendar in **Settings → Calendar** to start from a scheduled meeting. Built-in notes templates follow the interface language, and you can create templates with your own prompts.
-- The desktop app stores the meeting database and recordings in `~/Library/Application Support/Meeting Room`. In **Settings → Storage**, choose a new location and relaunch to copy the database, recordings and voice samples. The old folder is kept as a backup. Source deployments use `./data/` by default. A remote transcription provider receives audio, and the configured summary provider receives transcript and meeting context. For local processing of both, use a local transcription model and a locally hosted chat service.
+- Meeting data defaults to `~/Library/Application Support/Meeting Room` on macOS and `%LOCALAPPDATA%\Meeting Room\Data` on Windows. In **Settings → Storage**, choose a new location and relaunch to copy the database, recordings and voice samples. The old folder is kept as a backup. Source deployments use `./data/` by default. A remote transcription provider receives audio, and the configured summary provider receives transcript and meeting context. For local processing of both, use a local transcription model and a locally hosted chat service.
 
 ## Self-host the web app
 

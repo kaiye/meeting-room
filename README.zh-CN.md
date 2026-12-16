@@ -16,9 +16,9 @@ macOS 安装包约 23 MB，内含 FFmpeg 和 Web 服务。使用远程转录时�
 
 ## 安装 Windows 客户端
 
-**[下载 Windows x64 安装包](https://github.com/kaiye/meeting-room/releases/latest/download/Meeting-Room-Windows-x64-Setup.exe)** · [Windows 使用说明](https://github.com/kaiye/meeting-room/blob/build/windows-v0.2.3/desktop/windows/README.md#windows-使用说明)
+**[Windows x64 预览版构建](https://github.com/kaiye/meeting-room/actions?query=branch%3Abuild%2Fwindows-webview2)** · [Windows 使用说明](desktop/windows/README.md#windows-使用说明)
 
-预览版适用于 Windows 10 2004 及以上版本和 Windows 11 的 x64 电脑。安装包尚未签名，使用当前用户安装即可。在「设置 → 转录服务」下载 SenseVoice Small INT8 和辅助模型后，即可用 CPU 本地转录，也可配置远程服务。后续更新请从 GitHub Releases 手动下载安装。
+预览版适用于 Windows 10 2004 及以上版本和 Windows 11 的 x64 电脑。从成功的构建任务下载并解压 **Windows-x64**，用当前用户运行安装包。预览版尚未签名。首次启动时，若系统缺少 Microsoft WebView2，应用会联网安装。远程转录无需 Python。使用本地 CPU 转录时，在「设置 → 转录服务」下载推理环境（约 50 MB）和 SenseVoice Small INT8 及辅助模型（约 195 MB）。
 
 ## 完成第一次会议转录
 
@@ -43,7 +43,7 @@ macOS 安装包约 23 MB，内含 FFmpeg 和 Web 服务。使用远程转录时�
 - 本地转录会在设备上缓存 CAM++ 声纹向量，并融合合格样本，本场标注的权重更高。疑似重叠发言的样本仍会保留，有清晰样本时降低权重。支持声纹的远程转录服务只会收到每位入选参会人的一条参考录音，优先选择清晰发言，再按本场标注和音质挑选。声纹向量留在本机。
 - 本地转录只在相似度高于 0.36 时使用姓名。分数太低或无法区分时，显示 A、B、C 等临时标签。字母仅在当前音频块内有效。在会议详情打开「查看转录请求记录」，可查看候选人、融合样本数量、未传入的原因、相似度及匹配原因。
 - 在「设置 → 日历」添加 iCal（.ics）订阅地址，可以从当天的日程开始录音。内置纪要模板随界面语言切换，也可以创建模板并编写自己的提示词。
-- 桌面端的会议数据库和录音保存在 `~/Library/Application Support/Meeting Room`。可到「设置 → 存储」选择新位置，下次启动时会复制数据库、录音和声纹样本，原目录保留为备份。源码部署默认保存在 `./data/`。远程转录服务会收到音频，纪要服务会收到转录和会议上下文。如果希望两步都在本机完成，请选择本地转录模型，并为纪要配置本机运行的对话服务。
+- 会议数据库和录音在 macOS 上默认保存在 `~/Library/Application Support/Meeting Room`，在 Windows 上默认保存在 `%LOCALAPPDATA%\Meeting Room\Data`。可到「设置 → 存储」选择新位置，下次启动时会复制数据库、录音和声纹样本，原目录保留为备份。源码部署默认保存在 `./data/`。远程转录服务会收到音频，纪要服务会收到转录和会议上下文。如果希望两步都在本机完成，请选择本地转录模型，并为纪要配置本机运行的对话服务。
 
 ## 自部署 Web 版
 

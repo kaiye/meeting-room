@@ -1,5 +1,7 @@
 """Run on a disposable Windows runner with a synthetic mic and public speech."""
 from pathlib import Path
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from threading import Thread
 import os
 import subprocess
 import time
@@ -41,12 +43,48 @@ def memory():
     return round(total / 2**20)
 
 
-def api(path, method='GET'):
-    return page.evaluate("""async ([path,method]) => {
-        const r=await fetch('/api/v1/'+path,{method});
+def api(path, method='GET', body=None):
+    return page.evaluate("""async ([path,method,body]) => {
+        const r=await fetch('/api/v1/'+path,{method, body:body?JSON.stringify(body):undefined});
         if (!r.ok) throw new Error(await r.text());
         return r.json()
-    }""", [path,method])
+    }""", [path,method,body])
+
+
+class Provider(BaseHTTPRequestHandler):
+    def respond(self, data):
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        self.respond(b'{"data":[]}')
+
+    def do_POST(self):
+        data = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        if self.path != "/v1/audio/transcriptions" or b'filename=' not in data:
+            return self.send_error(400)
+        self.respond(b'{"segments":[{"start":0,"end":0.9,"speaker":"A","text":"Remote test"}]}')
+
+
+def import_audio(file):
+    with page.expect_file_chooser() as fc:
+        page.evaluate("""() => { const f=document.createElement("input"); f.type="file";
+                          f.id="test-import"; document.body.append(f); f.click() }""")
+    fc.value.set_files(str(file))
+    return page.evaluate("""async () => {
+        const f=document.querySelector('#test-import');
+        const data=new FormData(); data.set('file',f.files[0]); f.remove();
+        const r=await fetch('/api/v1/meetings/import',{method:'POST',body:data});
+        return (await r.json()).meeting.id
+    }""")
+
+
+def completed(mid):
+    row = api("meetings/"+mid)
+    assert row["meeting"]["status"] != "failed" and row.get("job",{}).get("status") != "failed", row
+    return row["meeting"]["status"] == "completed"
 
 
 def until(check, timeout=60):
@@ -94,6 +132,22 @@ def exercise(pw):
     assert api("settings")["transcribe"]["model"] == model
     row, = api("asr/models")
     assert row["available"] and row["state"] != "installed", row
+    # Exercise the shipped app before any model/runtime download. The fake
+    # OpenAI endpoint is on loopback and receives only a public sample.
+    local = api("settings")["transcribe"]
+    with HTTPServer(("127.0.0.1", 0), Provider) as stub:
+        Thread(target=stub.serve_forever, daemon=True).start()
+        try:
+            api("settings/transcribe", "PUT", {
+                "mode":"remote", "model":"test-diarize", "baseUrl":f"http://127.0.0.1:{stub.server_port}/v1"
+            })
+            remote_id = import_audio(sample)
+            until(lambda: completed(remote_id))
+            assert api(f"meetings/{remote_id}/transcript")
+            assert not list(home.rglob("python.exe"))
+            print("Remote transcription without Python passed", flush=True)
+        finally:
+            stub.shutdown()
     api(f"asr/models/{model}/install", "POST")
     stages = set()
 
@@ -105,27 +159,14 @@ def exercise(pw):
 
     until(installed, 300)
     assert "runtime" in stages and list(home.rglob("python.exe")), stages
+    api("settings/transcribe", "PUT", local)
     print("Downloaded and verified", api("asr/models"), flush=True)
     # Import 10 minutes through the normal multipart and background job path.
     long = out / "long.m4a"
     subprocess.run([install / "resources/bin/ffmpeg.exe", "-loglevel", "error", "-stream_loop", "-1",
                     "-i", sample, "-t", "600", "-c:a", "aac", long], check=True, timeout=60)
-    with page.expect_file_chooser() as fc:
-        page.evaluate("""() => { const f=document.createElement("input"); f.type="file";
-                          f.id="test-import"; document.body.append(f); f.click() }""")
-    fc.value.set_files(str(long))
     start = time.monotonic()
-    mid = page.evaluate("""async () => {
-        const data=new FormData(); data.set('file',document.querySelector('#test-import').files[0]);
-        const r=await fetch('/api/v1/meetings/import',{method:'POST',body:data});
-        return (await r.json()).meeting.id
-    }""")
-
-    def completed(mid):
-        row = api("meetings/"+mid)
-        assert row["meeting"]["status"] != "failed" and row.get("job",{}).get("status") != "failed", row
-        return row["meeting"]["status"] == "completed"
-
+    mid = import_audio(long)
     until(lambda: completed(mid), 300)
     segs = api(f"meetings/{mid}/transcript")
     assert len(segs) > 20, segs[:2]
@@ -155,6 +196,17 @@ def exercise(pw):
     assert hwnd
     ctypes.windll.user32.PostMessageW(hwnd, 0x10, 0, 0)
     proc.wait(25)
+    old = home / "Meeting Room/Data"
+    new = home / "新目录"
+    subprocess.run([install / "resources/bin/mr-server.exe", "--copy-library", old, new],
+                   check=True, env={**env, "MEETING_ROOM_DESKTOP":"test"}, timeout=60)
+    assert (new / "meetingroom.db").exists() and (old / "meetingroom.db").exists()
+    for row_id in (mid, remote_id, live["id"]):
+        src = old / "meetings" / row_id
+        dest = new / "meetings" / row_id
+        original = next(src.glob("original.*"))
+        assert (dest / original.name).read_bytes() == original.read_bytes()
+    print("Windows library copy retained all recordings", flush=True)
 
 
 try:
