@@ -9,7 +9,7 @@ import numpy as np
 import psutil
 import soundfile as sf
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "asr-service"))
+sys.path.append(str(Path(__file__).resolve().parents[2] / "asr-service"))
 from cpu_asr import CPUEngine
 from install_model import install
 

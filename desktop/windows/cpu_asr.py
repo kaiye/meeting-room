@@ -64,8 +64,8 @@ class CPUEngine(Engine):
                     vad.flush()
                 while not vad.empty():
                     segment = vad.front
-                    start = segment.start
-                    end = min(len(samples), start + len(segment.samples))
+                    start = max(0, segment.start - sr // 5)
+                    end = min(len(samples), segment.start + len(segment.samples) + sr // 10)
                     vad.pop()
                     if end - start < sr // 5:
                         continue
