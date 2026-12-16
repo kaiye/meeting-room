@@ -38,12 +38,12 @@ editor = fetch("https://github.com/electron/rcedit/releases/download/v2.0.0/rced
                "3e7801db1a5edbec91b49a24a094aad776cb4515488ea5a4ca2289c400eade2a")
 run([editor, exe, "--set-icon", source / "logo.ico", "--set-version-string", "ProductName",
      "Meeting Room", "--set-version-string", "FileDescription", "Meeting Room",
-     "--set-product-version", "0.2.2", "--set-file-version", "0.2.2"], check=True)
+     "--set-product-version", "0.2.3", "--set-file-version", "0.2.3"], check=True)
 (resources / "default_app.asar").unlink(missing_ok=True)
 host = resources / "app"
 host.mkdir()
 (host / "package.json").write_text(json.dumps(dict(name="meeting-room", productName="Meeting Room",
-                                                   version="0.2.2", main="main.cjs")))
+                                                   version="0.2.3", main="main.cjs")))
 for file in ("preload.cjs", "main.cjs"):
     shutil.copy(source / file, host)
 shutil.copy(source / "logo.ico", resources)

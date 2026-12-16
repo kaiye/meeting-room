@@ -1,6 +1,6 @@
 # Meeting Room for Windows x64
 
-[Download the 0.2.2 installer](https://github.com/kaiye/meeting-room/releases/download/v0.2.2/Meeting-Room-Windows-x64-Setup.exe) · [中文说明](#windows-使用说明)
+[Download the 0.2.3 installer](https://github.com/kaiye/meeting-room/releases/download/v0.2.3/Meeting-Room-Windows-x64-Setup.exe) · [中文说明](#windows-使用说明)
 
 Run the installer as your usual Windows user. This unsigned preview targets Windows 10 version 2004 or later and Windows 11 on x64 PCs. A four-core CPU and 8 GB RAM are the design target. Allow about 2 GB of free disk space for installation and local models, plus space for recordings.
 

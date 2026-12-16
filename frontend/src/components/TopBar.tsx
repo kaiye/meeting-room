@@ -119,7 +119,7 @@ export default function TopBar() {
     return () => ro.disconnect()
   }, [activeTab, meetings.length, rec.state, language])
   const isRecordingActive = rec.state !== 'idle'
-  const bannerError = asrErr || rec.error
+  const bannerError = rec.captureWarning || asrErr || rec.error
 
   const todayLabel = useMemo(() => {
     const now = new Date()

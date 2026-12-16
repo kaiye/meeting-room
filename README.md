@@ -2,7 +2,7 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
-Record a meeting or import an audio file, review a timestamped transcript by speaker, and generate meeting notes. Meeting Room runs as a macOS app or a self-hosted web app. You can transcribe locally and choose a separate model for notes.
+Record a meeting or import an audio file, review a timestamped transcript by speaker, and generate meeting notes. Meeting Room is available for macOS, Windows x64 and self-hosted web servers. You can transcribe locally and choose a separate model for notes.
 
 ## Install on macOS
 
@@ -10,16 +10,22 @@ Record a meeting or import an audio file, review a timestamped transcript by spe
 
 Requires macOS 15 or later. Open the DMG, drag **Meeting Room** into **Applications**, then launch it. The current release is ad-hoc signed and has not been notarized by Apple. If macOS blocks the first launch, open **System Settings → Privacy & Security → Open Anyway** after trying to open the app.
 
-The 0.2.2 installer is about 23 MB and includes FFmpeg and the web server. You can use a remote provider immediately with your credentials. The first local model download also installs the shared inference runtime (about 327 MB). The app handles both downloads without a separate Python or Homebrew installation.
+The macOS installer is about 23 MB and includes FFmpeg and the web server. You can use a remote provider immediately with your credentials. The first local model download also installs the shared inference runtime (about 327 MB). The app handles both downloads without a separate Python or Homebrew installation.
 
 **Upgrading from 0.2.0 or earlier?** Quit Meeting Room and replace the app in Applications with the one from the DMG. Starting with 0.2.1, **Settings → About** shows the version, release notes and update controls. The desktop app checks GitHub daily by default without a login. You can enable automatic downloads and installation on quit. Updates wait for recordings and processing tasks to finish. Your meeting library and downloaded models stay in place.
+
+## Install on Windows
+
+**[Download the Windows x64 installer](https://github.com/kaiye/meeting-room/releases/latest/download/Meeting-Room-Windows-x64-Setup.exe)** · [Windows guide](https://github.com/kaiye/meeting-room/blob/build/windows-v0.2.3/desktop/windows/README.md)
+
+The unsigned preview supports Windows 10 version 2004 or later and Windows 11 on x64 PCs. Run the installer as your usual user. Download SenseVoice Small INT8 and its supporting models in **Settings → Transcription** for local CPU transcription, or configure a remote service. Download updates manually from GitHub Releases.
 
 ## Transcribe your first meeting
 
 1. Open **Settings → Transcription**. Choose a local model or a remote transcription service. One model handles both live recordings and imported files.
    - **Local:** On Apple Silicon, the recommended model is **Qwen3-ASR-1.7B** (8-bit, about 2.47 GB plus supporting models). Download it in Settings and select it for use. **Fun-ASR-Nano** and **Paraformer (Chinese)** are also available. Weights come from Hugging Face or ModelScope.
    - **Remote:** Enter your provider’s OpenAI-compatible base URL, model name, and API key if required. Choose a model that supports transcription with speaker segments. Test the connection and save.
-2. Start a microphone recording or import an existing audio file. On macOS, **Mic + system audio** also captures playback from all apps, including Zoom, Teams, and browsers. Grant the requested recording permissions. In the web app, supported browsers can include audio from a tab you choose to share.
+2. Start a microphone recording or import an existing audio file. On macOS and Windows, **Mic + system audio** also captures playback from all apps, including Zoom, Teams, and browsers. Grant the requested recording permissions. In the web app, supported browsers can include audio from a tab you choose to share.
 3. Open the meeting in **History** to play the audio, review speaker segments, or transcribe it again. To generate notes, configure **Settings → Summary model** with an OpenAI-compatible chat service, then choose a notes template in the meeting. You can revise the notes and download them as Markdown.
 
 The interface defaults to English. Switch to Chinese in **Settings → Interface language**. Transcription language and file/live chunk lengths are separate options under **Transcription → Advanced settings**.

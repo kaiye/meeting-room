@@ -2,7 +2,7 @@
 
 [English](README.md) · **简体中文**
 
-录制会议或导入音频，按说话人和时间戳回听转录，再生成会议纪要。Meeting Room 提供 macOS 客户端，也支持自部署 Web 版。转录可以在本机完成，纪要模型可以单独配置。
+录制会议或导入音频，按说话人和时间戳回听转录，再生成会议纪要。Meeting Room 提供 macOS 和 Windows x64 客户端，也支持自部署 Web 版。转录可以在本机完成，纪要模型可以单独配置。
 
 ## 安装 macOS 客户端
 
@@ -10,16 +10,22 @@
 
 需要 macOS 15 或更新版本。打开 DMG，将 **Meeting Room** 拖入「应用程序」后启动。当前版本采用临时签名，未经 Apple 公证。如果首次启动被系统拦截，请在尝试打开应用后，进入「系统设置 → 隐私与安全性」，选择「仍要打开」。
 
-0.2.2 安装包约 23 MB，内含 FFmpeg 和 Web 服务。使用远程转录时，填好服务配置即可开始。首次下载本地模型时，应用还会自动安装共用的推理运行时（约 327 MB），无需另装 Python 或 Homebrew。
+macOS 安装包约 23 MB，内含 FFmpeg 和 Web 服务。使用远程转录时，填好服务配置即可开始。首次下载本地模型时，应用还会自动安装共用的推理运行时（约 327 MB），无需另装 Python 或 Homebrew。
 
 **从 0.2.0 或更早版本升级**，请先退出 Meeting Room，再用 DMG 中的应用替换「应用程序」里的旧版。从 0.2.1 起，可在「设置 → 关于」查看版本、更新日志并检查更新。桌面端默认每天检查一次，无需登录 GitHub。可按需开启「自动下载并在退出时安装」。更新会等待录音和处理任务完成，保留会议数据和已下载的模型。
+
+## 安装 Windows 客户端
+
+**[下载 Windows x64 安装包](https://github.com/kaiye/meeting-room/releases/latest/download/Meeting-Room-Windows-x64-Setup.exe)** · [Windows 使用说明](https://github.com/kaiye/meeting-room/blob/build/windows-v0.2.3/desktop/windows/README.md#windows-使用说明)
+
+预览版适用于 Windows 10 2004 及以上版本和 Windows 11 的 x64 电脑。安装包尚未签名，使用当前用户安装即可。在「设置 → 转录服务」下载 SenseVoice Small INT8 和辅助模型后，即可用 CPU 本地转录，也可配置远程服务。后续更新请从 GitHub Releases 手动下载安装。
 
 ## 完成第一次会议转录
 
 1. 打开「设置 → 转录服务」，选择本地模型或远程转录服务。实时录音和文件转录共用所选模型。
    - **本地模型**：Apple Silicon 推荐 **Qwen3-ASR-1.7B**（8 位量化，权重约 2.47 GB，另有辅助模型）。在设置中下载并选用，也可以按需安装 **Fun-ASR-Nano** 或 **Paraformer 中文**。权重来自 Hugging Face 或 ModelScope。
    - **远程服务**：填写兼容 OpenAI 接口的服务地址、模型名，以及服务需要的 API Key。选择支持按说话人返回转录片段的模型，测试连接后保存。
-2. 开始麦克风录音，或导入已有音频。macOS 客户端可以选择「麦克风 + 系统音频」，同时录入 Zoom、Teams、浏览器等所有应用播放的声音，首次使用时按系统提示授权。Web 版则可在支持的浏览器中录入所选标签页共享的声音。
+2. 开始麦克风录音，或导入已有音频。macOS 和 Windows 客户端可以选择「麦克风 + 系统音频」，同时录入 Zoom、Teams、浏览器等所有应用播放的声音，首次使用时按系统提示授权。Web 版则可在支持的浏览器中录入所选标签页共享的声音。
 3. 从历史记录打开会议，可以回听录音、查看各说话人的转录片段，也可以重新转录。生成纪要前，先在「设置 → 纪要模型」配置兼容 OpenAI 的对话服务，再到会议详情选择纪要模板。生成后可改写纪要并下载 Markdown 文件。
 
 界面默认使用英文，在 **Settings → Interface language** 可切换为中文。识别语言、文件分块时长和实时分块时长可在「转录服务 → 高级设置」单独调整。

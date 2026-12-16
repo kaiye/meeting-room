@@ -1,7 +1,7 @@
 name: Windows x64
 on:
   push:
-    branches: [build/windows-v0.2.2]
+    branches: [build/windows-v0.2.3]
 permissions:
   contents: read
 jobs:
@@ -97,7 +97,13 @@ jobs:
           python -m pip install psutil playwright
           python desktop/windows/build.py
       - name: Install and test the desktop app
-        run: python desktop/windows/smoke.py
+        run: |
+          python desktop/windows/smoke.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $installer = Get-Item out/Meeting-Room-Windows-x64-Setup.exe
+          $version = $installer.VersionInfo
+          if ("$($version.FileMajorPart).$($version.FileMinorPart).$($version.FileBuildPart).$($version.FilePrivatePart)" -ne '0.2.3.0') { throw "Unexpected installer version" }
+          Write-Output "Installer SHA256 $((Get-FileHash $installer.FullName -Algorithm SHA256).Hash) bytes $($installer.Length)"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
