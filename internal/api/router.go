@@ -140,7 +140,11 @@ func (s *Server) Router() *mux.Router {
 			http.ServeFile(w, req, indexPath)
 		}
 		r.PathPrefix("/").HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-			cleanPath := filepath.Clean("/" + req.URL.Path)
+			cleanPath := filepath.ToSlash(filepath.Clean("/" + strings.TrimLeft(req.URL.Path, "/")))
+			if strings.Contains(cleanPath, ":") || strings.HasPrefix(cleanPath, "//") {
+				http.NotFound(w, req)
+				return
+			}
 			if cleanPath == "/" || cleanPath == "/index.html" {
 				serveIndex(w, req)
 				return

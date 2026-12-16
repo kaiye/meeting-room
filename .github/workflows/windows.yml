@@ -51,3 +51,62 @@ jobs:
           Get-CimInstance Win32_Processor | Select-Object Name,NumberOfLogicalProcessors
           python -m pip install --only-binary=:all: -r desktop/windows/requirements.txt psutil
           python desktop/windows/benchmark.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sample
+          path: out/Meeting Room 测试/zh.wav
+          retention-days: 1
+  desktop:
+    needs: [audio, cpu]
+    runs-on: windows-2022
+    timeout-minutes: 25
+    env:
+      PYTHONUTF8: '1'
+      PYTHONUNBUFFERED: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.8'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: audio-x64
+          path: out/audio
+      - uses: actions/download-artifact@v4
+        with:
+          name: sample
+          path: out
+      - name: Web UI
+        working-directory: frontend
+        run: |
+          npm install -g pnpm@10
+          pnpm install --frozen-lockfile
+          pnpm test
+          pnpm build
+      - name: Create per-user installer
+        run: |
+          python -m pip install psutil playwright
+          python desktop/windows/build.py
+      - name: Install and test the desktop app
+        run: python desktop/windows/smoke.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-layout
+          path: out/*.png
+          retention-days: 3
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Windows-x64
+          path: out/Meeting-Room-Windows-x64-Setup.exe
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7

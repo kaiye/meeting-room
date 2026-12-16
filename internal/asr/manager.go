@@ -41,6 +41,7 @@ type Manager struct {
 	lastError    string
 
 	httpClient *http.Client
+	engine     *cpuProcess
 }
 
 // NewManager 创建本地 ASR 管理器；dir 指向 asr-service 目录。
@@ -68,7 +69,11 @@ func (m *Manager) Managed() bool {
 	if strings.TrimSpace(m.dir) == "" {
 		return false
 	}
-	for _, rel := range []string{"start.sh", "stop.sh", ".venv/bin/python"} {
+	files := []string{"start.sh", "stop.sh", ".venv/bin/python"}
+	if WindowsDesktop() {
+		files = []string{"python.exe", "cpu_asr.py"}
+	}
+	for _, rel := range files {
 		if fi, err := os.Stat(filepath.Join(m.dir, rel)); err != nil || fi.IsDir() {
 			return false
 		}
@@ -152,11 +157,16 @@ func (m *Manager) Start(ctx context.Context) (Status, error) {
 	startCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(startCtx, "bash", "./start.sh")
-	cmd.Dir = m.dir
-	cmd.Env = append(os.Environ(), fmt.Sprintf("PORT=%d", m.port))
-	out, err := cmd.CombinedOutput()
-
+	var out []byte
+	var err error
+	if WindowsDesktop() {
+		err = m.startCPU(startCtx)
+	} else {
+		cmd := exec.CommandContext(startCtx, "bash", "./start.sh")
+		cmd.Dir = m.dir
+		cmd.Env = append(os.Environ(), fmt.Sprintf("PORT=%d", m.port))
+		out, err = cmd.CombinedOutput()
+	}
 	m.mu.Lock()
 	m.starting = false
 	if err != nil {
@@ -194,45 +204,20 @@ func (m *Manager) Stop(ctx context.Context) (Status, error) {
 	stopCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
-	cmd := exec.CommandContext(stopCtx, "bash", "./stop.sh")
-	cmd.Dir = m.dir
-	cmd.Env = append(os.Environ(), fmt.Sprintf("PORT=%d", m.port))
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		msg := strings.TrimSpace(string(out))
-		if msg == "" {
-			msg = err.Error()
+	if WindowsDesktop() {
+		if err := m.stopCPU(stopCtx); err != nil {
+			return m.Status(ctx), err
 		}
-		m.mu.Lock()
-		m.lastError = msg
-		m.mu.Unlock()
-		st := m.Status(ctx)
-		m.notify(st)
-		return st, fmt.Errorf("停止本地转录引擎失败: %s", msg)
-	}
-
-	// 等待进程彻底退出后再广播状态，避免前端读到旧 PID。
-	waitExit := func(timeout time.Duration) int {
-		deadline := time.Now().Add(timeout)
-		for time.Now().Before(deadline) {
-			pid, _ := m.processInfo(ctx)
-			if pid == 0 {
-				return 0
+	} else {
+		cmd := exec.CommandContext(stopCtx, "bash", "./stop.sh")
+		cmd.Dir = m.dir
+		cmd.Env = append(os.Environ(), fmt.Sprintf("PORT=%d", m.port))
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			msg := strings.TrimSpace(string(out))
+			if msg == "" {
+				msg = err.Error()
 			}
-			time.Sleep(150 * time.Millisecond)
-		}
-		pid, _ := m.processInfo(ctx)
-		return pid
-	}
-
-	if pid := waitExit(3 * time.Second); pid != 0 {
-		// 常规 SIGTERM 未能在 3 秒内退出（例如模型正在推理阻塞信号），强制 SIGKILL 兜底。
-		log.Printf("asr: pid=%d still alive after stop.sh, forcing SIGKILL", pid)
-		killCtx, killCancel := context.WithTimeout(ctx, 3*time.Second)
-		_ = exec.CommandContext(killCtx, "kill", "-9", strconv.Itoa(pid)).Run()
-		killCancel()
-		if remain := waitExit(2 * time.Second); remain != 0 {
-			msg := fmt.Sprintf("转录进程 (pid=%d) 无法终止", remain)
 			m.mu.Lock()
 			m.lastError = msg
 			m.mu.Unlock()
@@ -240,8 +225,39 @@ func (m *Manager) Stop(ctx context.Context) (Status, error) {
 			m.notify(st)
 			return st, fmt.Errorf("停止本地转录引擎失败: %s", msg)
 		}
-	}
 
+		// 等待进程彻底退出后再广播状态，避免前端读到旧 PID。
+		waitExit := func(timeout time.Duration) int {
+			deadline := time.Now().Add(timeout)
+			for time.Now().Before(deadline) {
+				pid, _ := m.processInfo(ctx)
+				if pid == 0 {
+					return 0
+				}
+				time.Sleep(150 * time.Millisecond)
+			}
+			pid, _ := m.processInfo(ctx)
+			return pid
+		}
+
+		if pid := waitExit(3 * time.Second); pid != 0 {
+			// 常规 SIGTERM 未能在 3 秒内退出（例如模型正在推理阻塞信号），强制 SIGKILL 兜底。
+			log.Printf("asr: pid=%d still alive after stop.sh, forcing SIGKILL", pid)
+			killCtx, killCancel := context.WithTimeout(ctx, 3*time.Second)
+			_ = exec.CommandContext(killCtx, "kill", "-9", strconv.Itoa(pid)).Run()
+			killCancel()
+			if remain := waitExit(2 * time.Second); remain != 0 {
+				msg := fmt.Sprintf("转录进程 (pid=%d) 无法终止", remain)
+				m.mu.Lock()
+				m.lastError = msg
+				m.mu.Unlock()
+				st := m.Status(ctx)
+				m.notify(st)
+				return st, fmt.Errorf("停止本地转录引擎失败: %s", msg)
+			}
+		}
+
+	}
 	m.mu.Lock()
 	m.starting = false
 	m.lastError = ""
@@ -336,10 +352,25 @@ func (m *Manager) httpReady(ctx context.Context) bool {
 		return false
 	}
 	resp.Body.Close()
+	if WindowsDesktop() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if m.engine == nil || resp.Header.Get("X-Meeting-Room-Engine") != m.engine.id {
+			return false
+		}
+	}
 	return resp.StatusCode == http.StatusOK
 }
 
 func (m *Manager) processInfo(ctx context.Context) (int, int) {
+	if WindowsDesktop() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if m.engine == nil {
+			return 0, 0
+		}
+		return m.engine.pid, 0
+	}
 	pctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	out, err := exec.CommandContext(pctx, "pgrep", "-f", fmt.Sprintf("funasr_openai_server[.]py[[:space:]].*--port %d([[:space:]]|$)", m.port)).Output()

@@ -12,6 +12,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"github.com/kaiye/meeting-room/internal/child"
 )
 
 // NormalizeToPCM16k decodes any ffmpeg-supported input file into raw
@@ -29,7 +31,7 @@ func NormalizeToPCM16k(ctx context.Context, inputPath string) ([]byte, float64, 
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
+	if err := child.Hidden(cmd).Run(); err != nil {
 		return nil, 0, fmt.Errorf("ffmpeg failed: %v: %s", err, stderr.String())
 	}
 	pcm := stdout.Bytes()
@@ -56,7 +58,7 @@ func TruncateAudio(ctx context.Context, path string, seconds float64) error {
 	)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
+	if err := child.Hidden(cmd).Run(); err != nil {
 		return fmt.Errorf("ffmpeg truncate failed: %v: %s", err, stderr.String())
 	}
 	if fi, err := os.Stat(tmp); err != nil || fi.Size() < 1024 {
@@ -84,7 +86,7 @@ func RawPCMToM4A(ctx context.Context, pcmPath, outPath string) error {
 	)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
+	if err := child.Hidden(cmd).Run(); err != nil {
 		return fmt.Errorf("ffmpeg m4a encode failed: %v: %s", err, stderr.String())
 	}
 	if fi, err := os.Stat(outPath); err != nil || fi.Size() < 1024 {
@@ -110,7 +112,7 @@ func ExtractClipWAV(ctx context.Context, inputPath string, startS, durS float64)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
+	if err := child.Hidden(cmd).Run(); err != nil {
 		return nil, fmt.Errorf("ffmpeg clip failed: %v: %s", err, stderr.String())
 	}
 	if stdout.Len() < 100 {

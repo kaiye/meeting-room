@@ -64,6 +64,12 @@ func main() {
 		go func() { _, _ = io.Copy(io.Discard, os.Stdin); stop() }()
 		next := handler
 		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if asr.WindowsDesktop() {
+				if cookie, err := r.Cookie("meetingRoom"); err != nil || cookie.Value != instance {
+					http.Error(w, "forbidden", http.StatusForbidden)
+					return
+				}
+			}
 			origin := r.Header.Get("Origin")
 			if r.Host != cfg.Addr || r.Header.Get("Sec-Fetch-Site") == "cross-site" || (origin != "" && origin != "http://"+cfg.Addr) {
 				http.Error(w, "forbidden origin", http.StatusForbidden)

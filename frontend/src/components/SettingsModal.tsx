@@ -1,4 +1,4 @@
-import { desktopBridge } from '../desktopBridge'
+import { storageBridge, isWindowsDesktop } from '../desktopBridge'
 import { setLanguage, useLanguage, ui } from '../i18n'
 import { Loader2, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
@@ -30,7 +30,7 @@ export default function SettingsModal({ onClose }: { onClose: () => void }) {
   const [transcribe, setTranscribe] = useState<Section>(empty)
   const [localModels, setLocalModels] = useState<LocalModel[]>([])
   const [remote, setRemote] = useState<Section>({ ...empty, baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-transcribe' })
-  const [localId, setLocalId] = useState('qwen3-asr-diarize')
+  const [localId, setLocalId] = useState(isWindowsDesktop ? 'sensevoice-int8-diarize' : 'qwen3-asr-diarize')
   const [savedTranscribe, setSavedTranscribe] = useState<Section>(empty)
   const savedLocal = savedTranscribe.mode === 'local' ? savedTranscribe.model : ''
   const local = transcribe.mode === 'local'
@@ -85,11 +85,11 @@ export default function SettingsModal({ onClose }: { onClose: () => void }) {
 
   const [storage, setStorage] = useState<{ current: string; pending: string }>()
   const storageAction = useCallback(async (action: 'storage' | 'chooseStorage' | 'cancelStorage') => {
-    if (!desktopBridge) return
+    if (!storageBridge) return
     setBusy(true)
     setHint('')
     try {
-      const result = await desktopBridge.postMessage({action}) as { current: string; pending: string }
+      const result = await storageBridge.postMessage({action}) as { current: string; pending: string }
       setStorage(result)
     } catch (error) {
       setHint(error instanceof Error ? error.message : String(error))
@@ -274,9 +274,9 @@ export default function SettingsModal({ onClose }: { onClose: () => void }) {
               return (
               <div key={m.id} className="flex items-center justify-between gap-3 py-3">
                 <div className="min-w-0 text-sm">
-                  <span>{m.id === "funasr-paraformer-diarize" ? tr("Paraformer (Chinese)", "Paraformer 中文") : m.name}{m.id === 'qwen3-asr-diarize' && m.available && tr(" · Recommended", " · 推荐")}
+                  <span>{m.id === "funasr-paraformer-diarize" ? tr("Paraformer (Chinese)", "Paraformer 中文") : m.name}{(m.id === 'qwen3-asr-diarize' || m.id === 'sensevoice-int8-diarize') && m.available && tr(" · Recommended", " · 推荐")}
                     <a href={m.source} target="_blank" rel="noreferrer" className="block text-xs text-accent">
-                      {m.source.includes('huggingface.co') ? 'Hugging Face · MLX Community' : 'ModelScope · ' + m.source.split('/')[4]}
+                      {m.id === 'sensevoice-int8-diarize' ? 'GitHub · sherpa-onnx · 195 MB' : m.source.includes('huggingface.co') ? 'Hugging Face · MLX Community' : 'ModelScope · ' + m.source.split('/')[4]}
                     </a>
                     {m.error && <span className="block text-xs text-danger">{m.error}</span>}
                   </span>
@@ -481,7 +481,7 @@ export default function SettingsModal({ onClose }: { onClose: () => void }) {
             ['context', tr("Glossary", "名词表")],
             ['templates', tr("Templates", "纪要模板")],
             ['calendar', tr("Calendar", "日历")],
-            ...(desktopBridge ? [['storage', tr('Storage', '存储')] as const] : []),
+            ...(storageBridge ? [['storage', tr('Storage', '存储')] as const] : []),
             ['about', tr('About', '关于')],
           ] as const
         ).map(([k, label]) => (

@@ -127,14 +127,14 @@ func ResolveTranscribe(ts store.TranscribeSettings, cfg config.Config) store.Tra
 		ts.Mode = "remote"
 		if ts.BaseURL == "" {
 			ts.Mode = "local"
-			ts.Model = asr.Qwen
+			ts.Model = asr.Catalog[0].ID
 		}
 	}
 	if ts.Mode == "local" {
 		ts.BaseURL = asr.LocalURL()
 		ts.APIKey = ""
-		if ts.Model == "" {
-			ts.Model = asr.Qwen
+		if ts.Model == "" || (asr.WindowsDesktop() && ts.Model != asr.SenseVoice) {
+			ts.Model = asr.Catalog[0].ID
 		}
 	}
 	ts.LiveBaseURL, ts.LiveModel, ts.LiveAPIKey = "", "", ""

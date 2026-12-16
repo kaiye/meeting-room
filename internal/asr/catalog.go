@@ -25,6 +25,25 @@ type LocalModel struct {
 	Source     string `json:"source"`
 }
 
+const SenseVoice = "sensevoice-int8-diarize"
+
+func WindowsDesktop() bool {
+	return runtime.GOOS == "windows" && runtime.GOARCH == "amd64" && os.Getenv("MEETING_ROOM_DESKTOP") != ""
+}
+
+func Python(dir string) string {
+	if WindowsDesktop() {
+		return filepath.Join(dir, "python.exe")
+	}
+	return filepath.Join(dir, ".venv", "bin", "python")
+}
+
+func init() {
+	if WindowsDesktop() {
+		Catalog = []LocalModel{{SenseVoice, "SenseVoice Small · INT8 (CPU)", "k2-fsa/sherpa-onnx", "github", "https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models"}}
+	}
+}
+
 var Catalog = []LocalModel{
 	{Qwen, "Qwen3-ASR-1.7B", "mlx-community/Qwen3-ASR-1.7B-8bit", "huggingface", "https://huggingface.co/mlx-community/Qwen3-ASR-1.7B-8bit"},
 	{"fun-asr-nano-diarize", "Fun-ASR-Nano", "FunAudioLLM/Fun-ASR-Nano-2512", "modelscope", "https://modelscope.cn/models/FunAudioLLM/Fun-ASR-Nano-2512"},
@@ -33,6 +52,10 @@ var Catalog = []LocalModel{
 
 func (m LocalModel) Available(dir string) bool {
 	if os.Getenv("MEETING_ROOM_DESKTOP") != "" {
+		if WindowsDesktop() {
+			fi, err := os.Stat(Python(dir))
+			return m.ID == SenseVoice && err == nil && !fi.IsDir()
+		}
 		return runtime.GOOS == "darwin" && runtime.GOARCH == "arm64"
 	}
 	python := filepath.Join(dir, ".venv", "bin", "python")
@@ -57,6 +80,13 @@ func Installed(m LocalModel) bool {
 	path, err := os.ReadFile(Manifest(m.ID))
 	if err != nil {
 		return false
+	}
+	if m.ID == SenseVoice {
+		for _, file := range []string{"model.int8.onnx", "tokens.txt", "campplus.onnx", "vad.onnx"} {
+			if info, err := os.Stat(filepath.Join(string(path), file)); err != nil || info.Size() == 0 {
+				return false
+			}
+		}
 	}
 	stat, err := os.Stat(string(path))
 	return err == nil && stat.IsDir()

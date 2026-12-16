@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"github.com/gorilla/mux"
 	"github.com/kaiye/meeting-room/internal/asr"
+	"github.com/kaiye/meeting-room/internal/child"
 	"net/http"
 	"os"
 	"os/exec"
@@ -14,7 +15,7 @@ import (
 )
 
 func runtimeReady() bool {
-	if os.Getenv("MEETING_ROOM_DESKTOP") == "" {
+	if os.Getenv("MEETING_ROOM_DESKTOP") == "" || asr.WindowsDesktop() {
 		return true
 	}
 	dir := os.Getenv("MEETING_ROOM_ASR_DIR")
@@ -124,8 +125,8 @@ func (s *Server) installModel(w http.ResponseWriter, r *http.Request) {
 				s.modelMu.Lock()
 				s.downloads[m.ID] = downloadStatus{State: "downloading"}
 				s.modelMu.Unlock()
-				cmd := exec.Command(filepath.Join(s.cfg.ASRDir, ".venv/bin/python"), filepath.Join(s.cfg.ASRDir, "install_model.py"), m.Hub, m.Repository, asr.Manifest(m.ID))
-				out, err := cmd.Output()
+				cmd := exec.Command(asr.Python(s.cfg.ASRDir), filepath.Join(s.cfg.ASRDir, "install_model.py"), m.Hub, m.Repository, asr.Manifest(m.ID))
+				out, err := child.Hidden(cmd).Output()
 				result := downloadStatus{State: "installed"}
 				if err != nil {
 					detail := strings.TrimSpace(string(out))

@@ -10,11 +10,19 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"runtime"
 	"time"
 )
 
 // Bump if either the CAM++ checkpoint or its input pipeline changes.
-const VoiceModel = "campplus-zh-16k-v1"
+var VoiceModel = "campplus-zh-16k-v1"
+
+func init() {
+	if runtime.GOOS == "windows" {
+		VoiceModel = "campplus-zh-16k-onnx-v1"
+	}
+}
+
 const VoiceDimensions = 192
 
 func UnitVoice(v []float64) []float64 {

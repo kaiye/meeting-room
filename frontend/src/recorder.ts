@@ -1,4 +1,4 @@
-import { desktopBridge } from './desktopBridge'
+import { desktopBridge, isWindowsDesktop } from './desktopBridge'
 import { ui } from './i18n'
 // 浏览器实时录音采集器：麦克风（+ 可选标签页音频）-> AudioWorklet 混音 -> 16kHz s16le 重采样 -> WebSocket 上行。
 // 作为全局单一权威状态源，通过 subscribe / useRecorder() 驱动 TopBar、RecordingView 与 MeetingDetails 实时同步，
@@ -248,8 +248,12 @@ export class Recorder {
 
       if (opts.tabAudio) {
         const tab = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true })
+        if (isWindowsDesktop) tab.getVideoTracks().forEach((track) => track.stop())
         if (tab.getAudioTracks().length) acquiredStreams.push(tab)
-        else tab.getTracks().forEach((t) => t.stop())
+        else {
+          tab.getTracks().forEach((t) => t.stop())
+          if (isWindowsDesktop) throw new Error(ui("系统音频不可用，请检查输出设备或改用仅麦克风录音。"))
+        }
       }
       if (seq !== this.sessionSeq) {
         throw new Error(ui("录音启动已取消"))
