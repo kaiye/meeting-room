@@ -1,7 +1,7 @@
 {
   "name": "meeting-room-frontend",
   "private": true,
-  "version": "0.2.3-webview2.1",
+  "version": "0.2.3",
   "type": "module",
   "scripts": {
     "test": "node --test src/*.test.mjs",

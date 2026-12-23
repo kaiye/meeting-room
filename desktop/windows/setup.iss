@@ -1,10 +1,10 @@
 [Setup]
 AppId=com.kaiye.meetingroom
 AppName=Meeting Room
-AppVersion=0.2.3-webview2.1
+AppVersion=0.2.3
 AppPublisher=kaiye
 AppPublisherURL=https://github.com/kaiye/meeting-room
-VersionInfoVersion=0.2.3.1
+VersionInfoVersion=0.2.3.0
 AppMutex=Local\com.kaiye.meetingroom
 DefaultDirName={localappdata}\Programs\Meeting Room
 DefaultGroupName=Meeting Room

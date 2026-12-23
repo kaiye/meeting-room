@@ -16,9 +16,9 @@ The macOS installer is about 23 MB and includes FFmpeg and the web server. You c
 
 ## Install on Windows
 
-**[Windows x64 preview builds](https://github.com/kaiye/meeting-room/actions?query=branch%3Abuild%2Fwindows-webview2)** · [Windows guide](desktop/windows/README.md)
+**[Download the Windows x64 installer](https://github.com/kaiye/meeting-room/releases/latest/download/Meeting-Room-Windows-x64-Setup.exe)** · [Windows guide](desktop/windows/README.md)
 
-The unsigned preview supports Windows 10 version 2004 or later and Windows 11 on x64 PCs. Download the **Windows-x64** artifact from a successful run, unzip it and run the installer as your usual user. First launch installs Microsoft WebView2 if needed. Remote transcription works without Python. For local CPU transcription, **Settings → Transcription** downloads the runtime (about 50 MB) and SenseVoice Small INT8 with its supporting models (about 195 MB).
+The unsigned preview supports Windows 10 version 2004 or later and Windows 11 on x64 PCs. Run the installer as your usual user. First launch installs Microsoft WebView2 if needed. Remote transcription works without Python. For local CPU transcription, **Settings → Transcription** downloads the runtime (about 50 MB) and SenseVoice Small INT8 with its supporting models (about 195 MB). Download updates manually from GitHub Releases.
 
 ## Transcribe your first meeting
 

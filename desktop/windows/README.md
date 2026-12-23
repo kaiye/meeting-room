@@ -1,8 +1,8 @@
-# Meeting Room for Windows x64 · WebView2 preview
+# Meeting Room for Windows x64
 
-[Windows builds](https://github.com/kaiye/meeting-room/actions?query=branch%3Abuild%2Fwindows-webview2) · [中文说明](#windows-使用说明)
+[Download the Windows x64 installer](https://github.com/kaiye/meeting-room/releases/latest/download/Meeting-Room-Windows-x64-Setup.exe) · [Windows builds](https://github.com/kaiye/meeting-room/actions?query=branch%3Amain) · [中文说明](#windows-使用说明)
 
-In a successful run, download and unzip **Windows-x64** and run **Meeting-Room-Windows-x64-Setup.exe** as your usual Windows user. This unsigned preview targets Windows 10 version 2004 or later and Windows 11 on x64 PCs. Close the previous app before installing. A four-core CPU and 8 GB of RAM are the design target.
+Run **Meeting-Room-Windows-x64-Setup.exe** as your usual Windows user (from GitHub Releases, or the **Windows-x64** artifact of a successful `main` workflow run). This unsigned preview targets Windows 10 version 2004 or later and Windows 11 on x64 PCs. Close the previous app before installing. A four-core CPU and 8 GB of RAM are the design target.
 
 - **First launch** uses the system WebView2 runtime. On computers without it, the bundled Microsoft bootstrapper requires internet access to install it. The app includes the local web server and FFmpeg.
 - **Remote transcription** only needs your service details in **Settings → Transcription**. You can move your meeting library, record, import and play audio without installing Python.
@@ -13,7 +13,7 @@ In a successful run, download and unzip **Windows-x64** and run **Meeting-Room-W
 
 ## Windows 使用说明
 
-从成功的 Windows 构建任务下载并解压 **Windows-x64**，用当前用户运行安装包。预览版尚未签名，适用于 Windows 10 2004 及以上版本和 Windows 11 的 x64 电脑，按四核 CPU、8 GB 内存设计。安装前请先关闭旧版。
+从 GitHub Releases 或 `main` 分支成功的 Windows 构建任务（**Windows-x64** 产物）下载 **Meeting-Room-Windows-x64-Setup.exe**，用当前用户运行安装包。预览版尚未签名，适用于 Windows 10 2004 及以上版本和 Windows 11 的 x64 电脑，按四核 CPU、8 GB 内存设计。安装前请先关闭旧版。
 
 1. 首次启动会使用系统的 WebView2。若电脑未安装，应用会调用微软安装程序，需保持联网。应用已包含本地服务和 FFmpeg。
 2. 使用远程转录时，在「设置 → 转录服务」填写服务信息即可。录音、导入、回放和迁移会议目录均无需安装 Python。

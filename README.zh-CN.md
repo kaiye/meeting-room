@@ -16,9 +16,9 @@ macOS 安装包约 23 MB，内含 FFmpeg 和 Web 服务。使用远程转录时�
 
 ## 安装 Windows 客户端
 
-**[Windows x64 预览版构建](https://github.com/kaiye/meeting-room/actions?query=branch%3Abuild%2Fwindows-webview2)** · [Windows 使用说明](desktop/windows/README.md#windows-使用说明)
+**[下载 Windows x64 安装包](https://github.com/kaiye/meeting-room/releases/latest/download/Meeting-Room-Windows-x64-Setup.exe)** · [Windows 使用说明](desktop/windows/README.md#windows-使用说明)
 
-预览版适用于 Windows 10 2004 及以上版本和 Windows 11 的 x64 电脑。从成功的构建任务下载并解压 **Windows-x64**，用当前用户运行安装包。预览版尚未签名。首次启动时，若系统缺少 Microsoft WebView2，应用会联网安装。远程转录无需 Python。使用本地 CPU 转录时，在「设置 → 转录服务」下载推理环境（约 50 MB）和 SenseVoice Small INT8 及辅助模型（约 195 MB）。
+预览版适用于 Windows 10 2004 及以上版本和 Windows 11 的 x64 电脑。安装包尚未签名，使用当前用户安装即可。首次启动时，若系统缺少 Microsoft WebView2，应用会联网安装。远程转录无需 Python。使用本地 CPU 转录时，在「设置 → 转录服务」下载推理环境（约 50 MB）和 SenseVoice Small INT8 及辅助模型（约 195 MB）。后续更新请从 GitHub Releases 手动下载安装。
 
 ## 完成第一次会议转录
 

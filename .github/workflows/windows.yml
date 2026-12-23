@@ -1,7 +1,8 @@
 name: Windows x64
 on:
   push:
-    branches: [build/windows-webview2]
+    branches: [main]
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -113,7 +114,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $installer = Get-Item out/Meeting-Room-Windows-x64-Setup.exe
           $version = $installer.VersionInfo
-          if ("$($version.FileMajorPart).$($version.FileMinorPart).$($version.FileBuildPart).$($version.FilePrivatePart)" -ne '0.2.3.1') { throw "Unexpected installer version" }
+          $expected = (Select-String -Path desktop/windows/setup.iss -Pattern '^VersionInfoVersion=(.+)$').Matches[0].Groups[1].Value.Trim()
+          $actual = "$($version.FileMajorPart).$($version.FileMinorPart).$($version.FileBuildPart).$($version.FilePrivatePart)"
+          if ($actual -ne $expected) { throw "Unexpected installer version: expected $expected, got $actual" }
           Write-Output "Installer SHA256 $((Get-FileHash $installer.FullName -Algorithm SHA256).Hash) bytes $($installer.Length)"
       - uses: actions/upload-artifact@v4
         if: always()
