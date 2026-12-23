@@ -22,6 +22,9 @@ type Summary struct {
 	// latest generation, kept for the debug view.
 	Prompt    string    `db:"prompt" json:"prompt"`
 	Input     string    `db:"input" json:"input"`
+	// UndoableRevisions is populated by GetSummary to tell the UI how many
+	// applied revision batches can be rolled back in LIFO order.
+	UndoableRevisions int       `db:"-" json:"undoableRevisions"`
 	CreatedAt time.Time `db:"created_at" json:"createdAt"`
 	UpdatedAt time.Time `db:"updated_at" json:"updatedAt"`
 }
@@ -96,12 +99,26 @@ func (s *Store) FinishSummary(ctx context.Context, meetingID, content, model str
 		m := genErr.Error()
 		errMsg = &m
 	}
-	_, err := s.db.ExecContext(ctx, `
+	tx, err := s.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	_, err = tx.ExecContext(ctx, `
 		UPDATE summaries SET
 			content = CASE WHEN $4 = 'completed' THEN $2 ELSE content END,
 			model = $3, status = $4, error = $5, updated_at = datetime('now','subsec')
 		WHERE meeting_id = $1`, meetingID, content, model, status, errMsg)
-	return err
+	if err != nil {
+		return err
+	}
+	if status == "completed" {
+		// A freshly generated summary supersedes earlier revision snapshots.
+		if _, err := tx.ExecContext(ctx, `DELETE FROM summary_revision_batches WHERE meeting_id = ?`, meetingID); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (s *Store) GetSummary(ctx context.Context, meetingID string) (*Summary, error) {
@@ -110,5 +127,12 @@ func (s *Store) GetSummary(ctx context.Context, meetingID string) (*Summary, err
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
-	return &sm, err
+	if err != nil {
+		return nil, err
+	}
+	sm.UndoableRevisions, err = s.UndoableRevisionCount(ctx, meetingID)
+	if err != nil {
+		return nil, err
+	}
+	return &sm, nil
 }

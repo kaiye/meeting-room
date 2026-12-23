@@ -6,10 +6,11 @@ import Modal from './Modal'
 
 const stages = {
   check: '核对修订', script: '应用脚本修改', settings: '读取模型配置',
-  model: '请求纪要模型', patch: '校验模型回复', save: '保存纪要',
+  model: '请求纪要模型', patch: '校验模型回复', save: '保存纪要', undo: '撤销修订',
 }
 
 type Trace = {
+  action?: 'undo'
   count: number
   elapsedMs: number
   stage: keyof typeof stages
@@ -54,9 +55,11 @@ function RevisionAttempt({ entry }: { entry: Entry }) {
   }
   const ok = log.status === 'completed'
   const scripted = log.revisions?.some(c => c.kind === 'rewrite' || c.kind === 'delete')
-  const method = log.model
-    ? (scripted ? ui("本地脚本 + 纪要模型") : ui("纪要模型"))
-    : (ok ? ui("本地脚本") : ui("未调用模型"))
+  const method = log.action === 'undo'
+    ? ui("撤销修订")
+    : log.model
+      ? (scripted ? ui("本地脚本 + 纪要模型") : ui("纪要模型"))
+      : (ok ? ui("本地脚本") : ui("未调用模型"))
   return (
     <article className="mb-3 overflow-hidden rounded-md border border-rule-soft text-xs last:mb-0">
       <header className="flex flex-wrap items-center gap-x-3 gap-y-1 bg-paper px-3 py-2">

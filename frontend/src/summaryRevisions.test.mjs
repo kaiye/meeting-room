@@ -9,7 +9,7 @@ const source = readFileSync(new URL('./summaryRevisions.ts', import.meta.url), '
 const { outputText } = ts.transpileModule(source, {
   compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.ESNext },
 })
-const { applySummaryRevisions, findBatchMatches, additionalSummaryMatches, segmentPieces } = await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`)
+const { applySummaryRevisions, findBatchMatches, additionalSummaryMatches, locateCommentLines, segmentPieces } = await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`)
 
 const revision = (kind, quote, body = '', anchor = 'occ:0') => ({
   id: `${kind}:${quote}`, target: 'summary', kind, quote, body, anchor,
@@ -93,4 +93,43 @@ test('missing quotes are reported', () => {
   const result = applySummaryRevisions('new summary', [missing])
   assert.deepEqual(result.unapplied, [missing])
   assert.equal(result.text, '', 'unmatched deletions must not expose the original text')
+})
+
+test('anchored summary comments resolve to their exact line instead of ambiguous global quotes', () => {
+  const md = [
+    '# Game Maker Weekly 会议纪要',
+    '- **参会人员**：井依璞、钟奇峰、杨斌',
+    '## 行动项',
+    '- 任务 A：井依璞负责跟进',
+    '- 任务 B：井依璞负责验收',
+  ].join('\n')
+  const c = { ...revision('comment', '井依璞', '钟奇峰', 'occ:2'), id: 'c-task-b' }
+  const locs = locateCommentLines(md, md, [c])
+  assert.deepEqual(locs['c-task-b'], {
+    line: 5,
+    anchorLine: '- 任务 B：井依璞负责验收',
+  })
+})
+
+test('anchored summary comments track their line after earlier script deletions', () => {
+  const original = [
+    '# 纪要',
+    '删除这一行',
+    '- 参会人员：井依璞、钟奇峰',
+    '- 任务 B：井依璞负责验收',
+  ].join('\n')
+  const del = revision('delete', '删除这一行', '删除', 'occ:0')
+  const comment = { ...revision('comment', '井依璞', '钟奇峰', 'occ:1'), id: 'c-after-del' }
+  const { text } = applySummaryRevisions(original, [del, comment])
+  const locs = locateCommentLines(original, text, [del, comment])
+  assert.deepEqual(locs['c-after-del'], {
+    line: 3,
+    anchorLine: '- 任务 B：井依璞负责验收',
+  })
+})
+
+test('transcript comments attach their referenced segment line as anchorLine', () => {
+  const c = { id: 'c-seg', target: 'transcript', kind: 'comment', quote: '井依璞', body: '改为钟奇峰', anchor: 'seg:42' }
+  const locs = locateCommentLines('# 纪要', '# 纪要', [c], [{ id: 42, speaker: '奇峰', text: '这个任务交给井依璞跟进' }])
+  assert.deepEqual(locs['c-seg'], { anchorLine: '奇峰: 这个任务交给井依璞跟进' })
 })

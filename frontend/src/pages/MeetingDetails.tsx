@@ -1,7 +1,7 @@
 import { desktopBridge } from '../desktopBridge'
 import { ui, useLanguage, locale } from '../i18n'
 // Transcript and summary selections share the revisions pane.
-import { AlertCircle, ArrowLeft, BookPlus, Bug, Check, CheckCheck, X, ChevronDown, Copy, Download, FileText, History, Loader2, MessageSquarePlus, MessagesSquare, Mic, Pencil, RefreshCw, Scissors, Send, Sparkles, Square, Strikethrough, Trash2, Upload, Wand2 } from 'lucide-react'
+import { AlertCircle, ArrowLeft, BookPlus, Bug, Check, CheckCheck, X, ChevronDown, Copy, Download, FileText, History, Loader2, MessageSquarePlus, MessagesSquare, Mic, Pencil, RefreshCw, Scissors, Send, Sparkles, Square, Strikethrough, Trash2, Undo2, Upload, Wand2 } from 'lucide-react'
 import { marked } from 'marked'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
@@ -14,7 +14,7 @@ import VoiceprintDebug, { VoiceprintNotes } from '../components/VoiceprintDebug'
 import ParticipantPicker from '../components/ParticipantPicker'
 import SpeakerEnrollDialog from '../components/SpeakerEnrollDialog'
 import { recorder, useRecorder } from '../recorder'
-import { applySummaryRevisions, findBatchMatches, additionalSummaryMatches, normalizeBold, segmentAnchor, segmentPieces, type BatchMatch } from '../summaryRevisions'
+import { applySummaryRevisions, findBatchMatches, additionalSummaryMatches, locateCommentLines, normalizeBold, segmentAnchor, segmentPieces, type BatchMatch } from '../summaryRevisions'
 
 type SelInfo = { target: 'transcript' | 'summary'; quote: string; anchor: string; x: number; y: number }
 type DraftKind = 'rewrite' | 'comment'
@@ -114,6 +114,8 @@ function MeetingWorkspace({ id }: { id: string }) {
   const [customPrompt, setCustomPrompt] = useState('')
   const [promptDraft, setPromptDraft] = useState('')
   const [copied, setCopied] = useState<'transcript' | 'summary' | null>(null)
+  const [downloadedNotice, setDownloadedNotice] = useState('')
+  const downloadTimerRef = useRef<number | null>(null)
   const [actionErr, setActionErr] = useState('')
   const [stopping, setStopping] = useState(false)
   const [labeling, setLabeling] = useState<Segment | null>(null)
@@ -155,8 +157,10 @@ function MeetingWorkspace({ id }: { id: string }) {
   const applied = useMemo(() => comments.filter(c => c.applied), [comments])
   const [mobilePane, setMobilePane] = useState<'summary' | 'transcript'>('summary')
   const [applying, setApplying] = useState(false)
+  const [undoing, setUndoing] = useState(false)
   const [savingRevision, setSavingRevision] = useState(false)
   const [applyError, setApplyError] = useState('')
+  const canUndoRevision = (summary?.undoableRevisions ?? 0) > 0 && summary?.status === 'completed'
   const [matchOptions, setMatchOptions] = useState<Record<string, boolean>>({})
   const pending = useMemo(() => comments.filter(c => !c.applied), [comments])
   const extraMatches = useMemo(() => additionalSummaryMatches(summary?.content ?? '', pending), [summary?.content, pending])
@@ -215,6 +219,10 @@ function MeetingWorkspace({ id }: { id: string }) {
     api<Template[]>('/summary-templates').then(setTemplates).catch(console.error)
     api<Speaker[]>('/speakers').then(setSpeakers).catch(console.error)
   }, [load])
+
+  useEffect(() => () => {
+    if (downloadTimerRef.current) window.clearTimeout(downloadTimerRef.current)
+  }, [])
 
   useEffect(
     () =>
@@ -523,9 +531,10 @@ function MeetingWorkspace({ id }: { id: string }) {
   }
 
   const applyRevisions = async () => {
-    if (applying || !pending.length || summary?.status !== 'completed') return
+    if (applying || undoing || !pending.length || summary?.status !== 'completed') return
     setApplyError('')
     const { text, unapplied } = applySummaryRevisions(summary.content, summaryMarks)
+    const locations = unapplied.length ? {} : locateCommentLines(summary.content, text, pending, segments)
     // Submit blocked attempts too so that missing anchors and overlapping edits
     // can be inspected. The server rejects them before any model call or write.
     const extraMatches: Record<string, string[]> = {}
@@ -535,7 +544,7 @@ function MeetingWorkspace({ id }: { id: string }) {
       await api(`/meetings/${id}/summary/apply-revisions`, {
         method: 'POST',
         body: JSON.stringify({
-          original: summary.content, content: text, extraMatches,
+          original: summary.content, content: text, extraMatches, locations,
           unapplied: unapplied.map(c => c.id),
           revisions: Object.fromEntries(pending.map(c => [c.id, c.body])),
         }),
@@ -551,6 +560,25 @@ function MeetingWorkspace({ id }: { id: string }) {
         : ui(err.message))
     } finally {
       setApplying(false)
+    }
+  }
+
+  const undoRevision = async () => {
+    if (undoing || applying || !canUndoRevision || !summary) return
+    setApplyError('')
+    setUndoing(true)
+    try {
+      await api(`/meetings/${id}/summary/undo-revision`, {
+        method: 'POST',
+        body: JSON.stringify({ content: summary.content }),
+      })
+      setPopover(null)
+      setSel(null)
+      await load()
+    } catch (err: any) {
+      setApplyError(ui(err.message))
+    } finally {
+      setUndoing(false)
     }
   }
 
@@ -769,18 +797,34 @@ function MeetingWorkspace({ id }: { id: string }) {
     const { text, unapplied } = appliedSummary()
     reportUnapplied(unapplied)
     if (unapplied.length > 0) return
+    const notifyDownloaded = (filename: string, inDownloadsFolder: boolean) => {
+      setDownloadedNotice(
+        inDownloadsFolder
+          ? ui("已下载到「下载」文件夹：{0}", filename)
+          : ui("已开始下载：{0}", filename),
+      )
+      if (downloadTimerRef.current) window.clearTimeout(downloadTimerRef.current)
+      downloadTimerRef.current = window.setTimeout(() => setDownloadedNotice(''), 3000)
+    }
     if (desktopBridge) {
-      try { await desktopBridge.postMessage({ action: 'downloadSummary', title: meeting?.title ?? ui("会议纪要"), text }) }
-      catch (err) { setActionErr(err instanceof Error ? err.message : String(err)) }
+      try {
+        const saved = await desktopBridge.postMessage({ action: 'downloadSummary', title: meeting?.title ?? ui("会议纪要"), text })
+        const filename = typeof saved === 'string' && saved.trim()
+          ? saved.trim()
+          : `${(meeting?.title ?? ui("会议纪要")).replace(/[\\/:*?"<>|]/g, '_')}.md`
+        notifyDownloaded(filename, true)
+      } catch (err) { setActionErr(err instanceof Error ? err.message : String(err)) }
       return
     }
+    const filename = `${(meeting?.title ?? ui("会议纪要")).replace(/[\\/:*?"<>|]/g, '_')}.md`
     const blob = new Blob([text], { type: 'text/markdown;charset=utf-8' })
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
-    a.download = `${(meeting?.title ?? ui("会议纪要")).replace(/[\\/:*?"<>|]/g, '_')}.md`
+    a.download = filename
     a.click()
     URL.revokeObjectURL(url)
+    notifyDownloaded(filename, false)
   }
 
   const copy = (kind: 'transcript' | 'summary') => {
@@ -952,7 +996,7 @@ function MeetingWorkspace({ id }: { id: string }) {
               <span className="max-w-12 truncate text-[10px] font-medium text-ink-2">{c.author || ui("参会者")}</span>
               <span className="min-w-0 truncate text-[10px] text-muted" title={new Date(c.createdAt).toLocaleString(locale())}>{new Date(c.createdAt).toLocaleTimeString(locale(), { hour: '2-digit', minute: '2-digit', hour12: false })}</span>
               <span className="ml-auto flex gap-0.5 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100">
-                {(!c.applied || c.kind === 'note' || c.kind === 'comment') && <button disabled={applying}
+                {(!c.applied || c.kind === 'note' || c.kind === 'comment') && <button disabled={applying || undoing}
                   onClick={(e) => {
                     e.stopPropagation()
                     setEditing({ id: c.id, body: c.body })
@@ -961,7 +1005,7 @@ function MeetingWorkspace({ id }: { id: string }) {
                 >
                   <Pencil size={12} />
                 </button>}
-                <button disabled={applying} title={c.applied ? ui("移除记录，已应用的纪要内容不变") : ui("删除")}
+                <button disabled={applying || undoing} title={c.applied ? ui("移除记录，已应用的纪要内容不变") : ui("删除")}
                   onClick={(e) => {
                     e.stopPropagation()
                     deleteComment(c)
@@ -979,7 +1023,7 @@ function MeetingWorkspace({ id }: { id: string }) {
             )}
             {extras > 0 && (
               <label onClick={e => e.stopPropagation()} className="my-1.5 flex cursor-pointer items-center gap-1.5 text-[11px] text-ink-2">
-                <input type="checkbox" className="accent-accent" checked={matchOptions[c.id] ?? c.kind === 'rewrite'} disabled={applying}
+                <input type="checkbox" className="accent-accent" checked={matchOptions[c.id] ?? c.kind === 'rewrite'} disabled={applying || undoing}
                   onChange={event => setMatchOptions({ ...matchOptions, [c.id]: event.target.checked })} />
                 {c.kind === 'delete' ? ui("同时删除纪要中 {0} 处相同内容", extras) : ui("同时改写纪要中另 {0} 处", extras)}
               </label>
@@ -1327,9 +1371,20 @@ function MeetingWorkspace({ id }: { id: string }) {
               >
                 <BookPlus size={14} />
               </button>
+              <button
+                type="button"
+                onClick={undoRevision}
+                disabled={!canUndoRevision || applying || undoing || !!editing || transcriptSettling}
+                title={ui("撤销上一次应用的修订")}
+                aria-label={ui("撤销上一次应用的修订")}
+                aria-busy={undoing}
+                className="mr-pane-btn h-7 w-7 p-0"
+              >
+                {undoing ? <Loader2 size={14} className="animate-spin" /> : <Undo2 size={14} />}
+              </button>
               <button type="button" title={ui("应用修订")} aria-label={ui("应用修订")} aria-busy={applying}
                 onClick={applyRevisions}
-                disabled={!pending.length || summary?.status !== 'completed' || !summary.content || applying || !!editing || transcriptSettling}
+                disabled={!pending.length || summary?.status !== 'completed' || !summary.content || applying || undoing || !!editing || transcriptSettling}
                 className="mr-pane-btn h-7 w-7 p-0 enabled:bg-accent-soft enabled:text-accent enabled:hover:bg-accent-soft-hover">
                 {applying ? <Loader2 size={15} className="animate-spin" /> : <CheckCheck size={16} />}
               </button>
@@ -1338,7 +1393,7 @@ function MeetingWorkspace({ id }: { id: string }) {
                 <X size={15} />
               </button>
             </div>
-            {applying && <div role="status" className="bg-accent-soft px-4 py-2 text-xs text-accent">{ui("正在应用修订…")}</div>}
+            {(applying || undoing) && <div role="status" className="bg-accent-soft px-4 py-2 text-xs text-accent">{undoing ? ui("正在撤销上一次修订…") : ui("正在应用修订…")}</div>}
             {applyError && (
               <div role="alert" className="flex items-start gap-1 bg-danger-soft px-3 py-2 text-xs text-danger">
                 <span className="min-w-0 flex-1 break-words">{applyError}</span>
@@ -1469,12 +1524,12 @@ function MeetingWorkspace({ id }: { id: string }) {
                     {copied === 'summary' ? <Check size={14} className="text-success" /> : <Copy size={14} />}
                   </button>
                   <button type="button" onClick={downloadSummary} title={ui("下载纪要（.md）")} className="mr-pane-btn h-8 w-8 p-0">
-                    <Download size={14} />
+                    {downloadedNotice ? <Check size={14} className="text-success" /> : <Download size={14} />}
                   </button>
                   <button
                     type="button"
                     onClick={generate}
-                    disabled={applying || segments.length === 0 || transcriptSettling}
+                    disabled={applying || undoing || segments.length === 0 || transcriptSettling}
                     title={transcriptSettling ? ui("转录尚未完成，现在生成会缺失结尾") : ui("重新生成（会带上批注与词表）")}
                     className="mr-pane-btn h-8 w-8 p-0"
                   >
@@ -1485,7 +1540,7 @@ function MeetingWorkspace({ id }: { id: string }) {
                 <button
                   type="button"
                   onClick={generate}
-                  disabled={applying || segments.length === 0 || transcriptSettling}
+                  disabled={applying || undoing || segments.length === 0 || transcriptSettling}
                   title={transcriptSettling ? ui("转录尚未完成") : undefined}
                   className="mr-btn-primary h-8 px-3.5 text-xs"
                 >
@@ -1527,8 +1582,19 @@ function MeetingWorkspace({ id }: { id: string }) {
         </div>
       </div>
 
+      {downloadedNotice && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-6 left-1/2 z-50 flex max-w-[min(90vw,460px)] -translate-x-1/2 items-center gap-2 rounded-full border border-success-border bg-surface px-4 py-2 text-xs font-medium text-ink shadow-float"
+        >
+          <Check size={14} className="shrink-0 text-success" />
+          <span className="truncate">{downloadedNotice}</span>
+        </div>
+      )}
+
       {/* Floating actions at the text selection: rewrite or comment */}
-      {sel && !applying && (
+      {sel && !applying && !undoing && (
         <div
           onMouseDown={() => window.getSelection()?.removeAllRanges()}
           style={{ left: sel.x, top: sel.y - 6 }}
@@ -1793,7 +1859,7 @@ function MeetingWorkspace({ id }: { id: string }) {
       )}
 
       {revisionDebugOpen && (
-        <RevisionDebugModal meetingId={id} applying={applying} onClose={() => setRevisionDebugOpen(false)} />
+        <RevisionDebugModal meetingId={id} applying={applying || undoing} onClose={() => setRevisionDebugOpen(false)} />
       )}
 
       {tDebugOpen && (

@@ -15,16 +15,24 @@ import (
 	"github.com/kaiye/meeting-room/internal/summarize"
 )
 
+type commentLocation struct {
+	Line       int    `json:"line,omitempty"`
+	EndLine    int    `json:"endLine,omitempty"`
+	AnchorLine string `json:"anchorLine,omitempty"`
+}
+
 type revisionRequest struct {
-	Original  string            `json:"original"`
-	Content   string            `json:"content"`
-	Revisions map[string]string `json:"revisions"` // pending comment ID -> reviewed body
+	Original  string                     `json:"original"`
+	Content   string                     `json:"content"`
+	Revisions map[string]string          `json:"revisions"` // pending comment ID -> reviewed body
+	Locations map[string]commentLocation `json:"locations,omitempty"`
 	// Additional selected occurrences for legacy rewrites and transcript deletions.
 	ExtraMatches map[string][]string `json:"extraMatches"`
 	Unapplied    []string            `json:"unapplied"`
 }
 
 type revisionDebug struct {
+	Action          string              `json:"action,omitempty"`
 	Status          string              `json:"status"`
 	Stage           string              `json:"stage"`
 	ElapsedMS       int64               `json:"elapsedMs"`
@@ -109,12 +117,20 @@ func (s *Server) runRevisions(ctx context.Context, id string, req revisionReques
 		if !ok || c.Applied || c.Body != body {
 			continue
 		}
-		info.Revisions = append(info.Revisions, c)
-		if c.Kind == "comment" || c.Kind == "note" {
-			suggestions = append(suggestions, summarize.Suggestion{Target: c.Target, Quote: c.Quote, Body: c.Body})
+			info.Revisions = append(info.Revisions, c)
+			if c.Kind == "comment" || c.Kind == "note" {
+				loc := req.Locations[c.ID]
+				suggestions = append(suggestions, summarize.Suggestion{
+					Target:     c.Target,
+					Quote:      c.Quote,
+					Line:       loc.Line,
+					EndLine:    loc.EndLine,
+					AnchorLine: loc.AnchorLine,
+					Body:       c.Body,
+				})
+			}
 		}
-	}
-	if len(info.Revisions) != info.Count {
+		if len(info.Revisions) != info.Count {
 		return http.StatusConflict, store.ErrRevisionsChanged
 	}
 	info.Stage = "script"
@@ -168,6 +184,55 @@ func (s *Server) runRevisions(ctx context.Context, id string, req revisionReques
 			return http.StatusConflict, err
 		}
 		return 0, err
+		}
+		return http.StatusOK, nil
 	}
-	return http.StatusOK, nil
+
+func (s *Server) undoRevision(w http.ResponseWriter, r *http.Request) {
+	id := mux.Vars(r)["id"]
+	var req struct {
+		Content string `json:"content"`
+	}
+	if r.Body != nil {
+		_ = json.NewDecoder(r.Body).Decode(&req)
+	}
+	if _, busy := s.applyingRevisions.LoadOrStore(id, true); busy {
+		writeError(w, http.StatusConflict, "正在应用修订，请稍候")
+		return
+	}
+	defer s.applyingRevisions.Delete(id)
+	start := time.Now()
+	batch, err := s.st.UndoLatestRevision(r.Context(), id, req.Content)
+	info := revisionDebug{
+		Action:    "undo",
+		Stage:     "undo",
+		ElapsedMS: time.Since(start).Milliseconds(),
+		Status:    "completed",
+	}
+	if batch != nil {
+		info.Count = len(batch.CommentIDs)
+	}
+	if err != nil {
+		info.Status, info.Error = "failed", err.Error()
+	}
+	if data, marshalErr := json.Marshal(info); marshalErr == nil {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 3*time.Second)
+		defer cancel()
+		if logErr := s.st.AddRevisionDebug(ctx, id, string(data)); logErr != nil {
+			log.Printf("api: save undo revision debug: %v", logErr)
+		}
+	}
+	if err != nil {
+		switch {
+		case errors.Is(err, store.ErrNoUndoableRevision):
+			writeError(w, http.StatusConflict, err.Error())
+		case errors.Is(err, store.ErrRevisionsChanged):
+			writeError(w, http.StatusConflict, err.Error())
+		default:
+			writeStoreError(w, err)
+		}
+		return
+	}
+	s.hub.Broadcast(map[string]any{"type": "summary-update", "meetingId": id, "status": "completed"})
+	writeJSON(w, http.StatusOK, map[string]any{"undone": len(batch.CommentIDs)})
 }

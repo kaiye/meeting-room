@@ -72,6 +72,7 @@ export type Summary = {
   error?: string
   prompt: string
   input: string
+  undoableRevisions?: number
   updatedAt: string
 }
 

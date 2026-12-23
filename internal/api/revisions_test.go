@@ -181,7 +181,146 @@ func TestApplyRevisions(t *testing.T) {
 	if d := logs[6]; d.Status != "completed" || len(d.Revisions) != 3 || d.Revisions[1].Anchor != "occ:1" || d.Prompt != "" || d.Model != "" {
 		t.Errorf("bad scripted trace: %+v", d)
 	}
-	if ds, err := s.st.ListSummaryDebug(ctx, id); err != nil || len(ds) != 0 {
-		t.Fatalf("revision logs in summary history: %v %v", ds, err)
+		if ds, err := s.st.ListSummaryDebug(ctx, id); err != nil || len(ds) != 0 {
+			t.Fatalf("revision logs in summary history: %v %v", ds, err)
+		}
 	}
+
+func TestUndoRevisionAndAnchoredCommentLocation(t *testing.T) {
+	ctx := context.Background()
+	s, id := recoveryServer(t)
+	const original = "# 周会纪要\n- 参会人员：井依璞、钟奇峰\n## 行动项\n- 任务 A：井依璞负责\n- 任务 B：井依璞负责"
+	const afterScript = "# 周会纪要\n- 参会人员：井依璞、钟奇峰\n## 行动项\n- 任务 A：井依璞负责\n- 任务 B：井依璞负责（已确认）"
+	const afterModel = "# 周会纪要\n- 参会人员：井依璞、钟奇峰\n## 行动项\n- 任务 A：井依璞负责\n- 任务 B：钟奇峰负责（已确认）"
+
+	if err := s.st.SetMeetingStatus(ctx, id, "completed"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.st.StartSummarizeJob(ctx, id, "standard", "", "zh"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.st.FinishSummary(ctx, id, original, "test", nil); err != nil {
+		t.Fatal(err)
+	}
+
+	// Batch 1: script-only rewrite
+	rw, err := s.st.AddComment(ctx, id, "summary", "rewrite", "任务 B：井依璞负责", "任务 B：井依璞负责（已确认）", "tester", "occ:0", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	post := func(handler http.HandlerFunc, payload any, wantStatus int) {
+		t.Helper()
+		data, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := httptest.NewRecorder()
+		r := mux.SetURLVars(httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(data)), map[string]string{"id": id})
+		handler(w, r)
+		if w.Code != wantStatus {
+			t.Fatalf("status %d, want %d: %s", w.Code, wantStatus, w.Body.String())
+		}
+	}
+	post(s.applyRevisions, map[string]any{
+		"original":  original,
+		"content":   afterScript,
+		"revisions": map[string]string{rw.ID: rw.Body},
+	}, http.StatusOK)
+
+	// Batch 2: anchored comment on person name must pass exact line & anchorLine to LLM
+	cmt, err := s.st.AddComment(ctx, id, "summary", "comment", "井依璞", "钟奇峰", "tester", "occ:2", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sawLine bool
+	var sawScopeRule bool
+	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Messages []struct{ Content string }
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		if len(req.Messages) == 2 {
+			sawScopeRule = strings.Contains(req.Messages[0].Content, "NEVER replace other occurrences")
+			sawLine = strings.Contains(req.Messages[1].Content, `"line":5`) &&
+				strings.Contains(req.Messages[1].Content, `"anchorLine":"- 任务 B：井依璞负责（已确认）"`)
+		}
+		json.NewEncoder(w).Encode(map[string]any{
+			"choices": []any{map[string]any{
+				"message": map[string]string{
+					"content": `{"edits":[{"start":5,"end":5,"text":"- 任务 B：钟奇峰负责（已确认）"}]}`,
+				},
+			}},
+		})
+	}))
+	defer model.Close()
+	if err := s.st.SaveSummarySettings(ctx, store.SummarySettings{BaseURL: model.URL, Model: "local-test"}); err != nil {
+		t.Fatal(err)
+	}
+	post(s.applyRevisions, map[string]any{
+		"original":  afterScript,
+		"content":   afterScript,
+		"revisions": map[string]string{cmt.ID: cmt.Body},
+		"locations": map[string]any{
+			cmt.ID: map[string]any{"line": 5, "anchorLine": "- 任务 B：井依璞负责（已确认）"},
+		},
+	}, http.StatusOK)
+	if !sawLine || !sawScopeRule {
+		t.Fatalf("model did not receive anchored line context or scope rule: line=%v rule=%v", sawLine, sawScopeRule)
+	}
+
+	assertState := func(wantContent string, wantUndoable int, wantApplied int) {
+		t.Helper()
+		sm, err := s.st.GetSummary(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sm.Content != wantContent || sm.UndoableRevisions != wantUndoable {
+			t.Fatalf("summary content=%q undoable=%d, want %q / %d", sm.Content, sm.UndoableRevisions, wantContent, wantUndoable)
+		}
+		cs, err := s.st.ListComments(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		applied := 0
+		for _, c := range cs {
+			if c.Applied {
+				applied++
+			}
+		}
+		if applied != wantApplied {
+			t.Fatalf("applied=%d, want %d", applied, wantApplied)
+		}
+	}
+
+	assertState(afterModel, 2, 2)
+
+	// Reject stale content on undo
+	post(s.undoRevision, map[string]any{"content": original}, http.StatusConflict)
+	assertState(afterModel, 2, 2)
+
+	// Undo batch 2 -> restores afterScript and moves comment back to pending
+	post(s.undoRevision, map[string]any{"content": afterModel}, http.StatusOK)
+	assertState(afterScript, 1, 1)
+
+	// Undo batch 1 -> restores original and moves rewrite back to pending
+	post(s.undoRevision, map[string]any{"content": afterScript}, http.StatusOK)
+	assertState(original, 0, 0)
+
+	// Nothing left to undo
+	post(s.undoRevision, map[string]any{"content": original}, http.StatusConflict)
+
+	// Re-apply once and verify FinishSummary clears undo history
+	post(s.applyRevisions, map[string]any{
+		"original":  original,
+		"content":   afterScript,
+		"revisions": map[string]string{rw.ID: rw.Body},
+	}, http.StatusOK)
+	assertState(afterScript, 1, 1)
+	if err := s.st.FinishSummary(ctx, id, "# 全新纪要", "test", nil); err != nil {
+		t.Fatal(err)
+	}
+	assertState("# 全新纪要", 0, 1)
 }

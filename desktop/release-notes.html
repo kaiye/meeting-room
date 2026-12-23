@@ -1,5 +1,5 @@
-<h3>Meeting Room 0.2.3</h3>
-<p>Starting a Zoom screen share or switching audio devices could end a recording on macOS. Meeting Room now keeps the meeting open and reconnects the affected input while recording the other source.</p>
-<p>If reconnection takes more than two seconds, a warning appears and clears when the input recovers. Audio from the disconnected source may be missing during the interruption.</p>
-<p>修复了在 macOS 上开启 Zoom 屏幕共享或切换音频设备时，录音可能意外结束的问题。应用会在同一场会议中自动重连受影响的音源，另一路继续录制。</p>
-<p>重连超过两秒会显示提示，恢复后自动消失。断开期间，该音源的声音可能会缺失。</p>
+<h3>Meeting Room 0.2.4</h3>
+<p>Comments anchored to a specific line in meeting notes now send their exact line location to the summary model so changing a single task or assignee no longer replaces identical names elsewhere.</p>
+<p>Added step-by-step undo for applied revisions and a confirmation toast when downloading notes as Markdown.</p>
+<p>修复了评论纪要中某个人名时，模型误把整篇纪要中同名全部替换的问题：现在会附带精确行号和上下文，仅修改所选位置。</p>
+<p>新增已应用修订的逐批撤销（回滚）按钮，以及下载 Markdown 纪要后的成功提示。</p>

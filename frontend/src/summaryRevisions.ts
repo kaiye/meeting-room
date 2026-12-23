@@ -277,3 +277,96 @@ export function applySummaryRevisions(md: string, comments: Comment[]): { text: 
   // Never return partially redacted text when a revision could not be applied.
   return { text: unapplied.length ? '' : out, unapplied }
 }
+
+export type CommentLocation = {
+  line?: number
+  endLine?: number
+  anchorLine?: string
+}
+
+function lineNumberAt(text: string, offset: number): number {
+  let line = 1
+  for (let i = 0; i < offset && i < text.length; i++) {
+    if (text[i] === '\n') line++
+  }
+  return line
+}
+
+// Map anchored comments to exact 1-based line numbers in the post-script summary
+// (or their referenced transcript line), so the model edits only the anchored
+// occurrence instead of replacing identical names/phrases globally.
+export function locateCommentLines(
+  originalMd: string,
+  postScriptMd: string,
+  comments: Comment[],
+  segments: Segment[] = [],
+): Record<string, CommentLocation> {
+  const locations: Record<string, CommentLocation> = {}
+  const md = postScriptMd || originalMd
+  if (!md) return locations
+
+  const normalized = normalizeBold(md)
+  const { plain, map: projected } = projectMarkdown(normalized)
+  const map = sourceOffsets(md, normalized, projected)
+  const mdLines = md.split('\n')
+
+  const origNormalized = originalMd && originalMd !== md ? normalizeBold(originalMd) : normalized
+  const origProjected = originalMd && originalMd !== md ? projectMarkdown(origNormalized) : { plain, map: projected }
+  const origMap = originalMd && originalMd !== md ? sourceOffsets(originalMd, origNormalized, origProjected.map) : map
+  const origLines = originalMd ? originalMd.split('\n') : mdLines
+
+  const resolveIn = (
+    src: string,
+    srcPlain: string,
+    srcMap: number[],
+    srcLines: string[],
+    needle: string,
+    want: number,
+  ): CommentLocation | null => {
+    const at = locateOccurrence(srcPlain, needle, want)
+    if (at === -1) return null
+    const startOffset = srcMap[at]
+    const endOffset = srcMap[at + needle.length - 1]
+    if (startOffset === undefined || endOffset === undefined) return null
+    const line = lineNumberAt(src, startOffset)
+    const endLine = lineNumberAt(src, endOffset)
+    const anchorLine = srcLines.slice(line - 1, endLine).join('\n')
+    return endLine > line ? { line, endLine, anchorLine } : { line, anchorLine }
+  }
+
+  const segById = new Map(segments.map(s => [s.id, s]))
+
+  for (const c of comments) {
+    if (c.applied || c.kind !== 'comment' || !c.quote) continue
+    if (c.target === 'summary') {
+      const needle = normWs(c.quote)
+      if (!needle) continue
+      const want = c.anchor?.startsWith('occ:') ? parseInt(c.anchor.slice(4)) || 0 : 0
+      // When script edits modified earlier lines, match in originalMd first to
+      // preserve the exact occurrence context, then map back to postScriptMd.
+      const direct = resolveIn(md, plain, map, mdLines, needle, want)
+      if (originalMd === md) {
+        if (direct) locations[c.id] = direct
+        continue
+      }
+      const origLoc = resolveIn(originalMd, origProjected.plain, origMap, origLines, needle, want)
+      if (origLoc?.anchorLine) {
+        const exactIdx = mdLines.indexOf(origLoc.anchorLine)
+        if (exactIdx >= 0) {
+          locations[c.id] = { line: exactIdx + 1, anchorLine: mdLines[exactIdx] }
+          continue
+        }
+      }
+      if (direct) locations[c.id] = direct
+      else if (origLoc?.anchorLine) locations[c.id] = { anchorLine: origLoc.anchorLine }
+    } else if (c.target === 'transcript' && c.anchor?.startsWith('seg:')) {
+      const segId = parseInt(c.anchor.slice(4))
+      const seg = segById.get(segId)
+      if (seg) {
+        const prefix = seg.speaker ? `${seg.speaker}: ` : ''
+        locations[c.id] = { anchorLine: prefix + seg.text }
+      }
+    }
+  }
+  return locations
+}
