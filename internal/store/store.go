@@ -147,6 +147,9 @@ type Meeting struct {
 	// CalendarUID links this recording to the calendar occurrence it was
 	// started from (empty for ad-hoc recordings).
 	CalendarUID string    `db:"calendar_uid" json:"calendarUid"`
+	// Search metadata populated only by SearchMeetings (GET /meetings?q=...).
+	MatchIn        string `db:"-" json:"matchIn,omitempty"`        // title | summary | both
+	SummarySnippet string `db:"-" json:"summarySnippet,omitempty"` // plain-text excerpt around summary match
 	CreatedAt   time.Time `db:"created_at" json:"createdAt"`
 	UpdatedAt   time.Time `db:"updated_at" json:"updatedAt"`
 }

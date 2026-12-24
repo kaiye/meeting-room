@@ -14,6 +14,8 @@ export type Meeting = {
   hasAudio: boolean
   context: string
   calendarUid: string
+  matchIn?: 'title' | 'summary' | 'both'
+  summarySnippet?: string
   createdAt: string
   updatedAt: string
 }

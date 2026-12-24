@@ -237,7 +237,16 @@ func (s *Server) setLiveState(m *store.Meeting) {
 }
 
 func (s *Server) listMeetings(w http.ResponseWriter, r *http.Request) {
-	meetings, err := s.st.ListMeetings(r.Context())
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	var (
+		meetings []store.Meeting
+		err      error
+	)
+	if q != "" {
+		meetings, err = s.st.SearchMeetings(r.Context(), q)
+	} else {
+		meetings, err = s.st.ListMeetings(r.Context())
+	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return

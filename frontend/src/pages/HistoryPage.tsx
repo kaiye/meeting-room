@@ -1,7 +1,7 @@
 import { ui, useLanguage } from '../i18n'
 // Ciel 历史纪要页：按日期分组展示全部会议记录，支持搜索、按来源筛选与删除管理。
-import { ArrowUpRight, FileText, Mic, Search, Trash2, Upload, X } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { ArrowUpRight, FileText, Loader2, Mic, Search, Trash2, Upload, X } from 'lucide-react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { api, type Meeting } from '../api'
 import { useApp } from '../App'
@@ -9,6 +9,43 @@ import Modal from '../components/Modal'
 import { useSlidingIndicator } from '../components/useSlidingIndicator'
 
 type SourceFilter = 'all' | 'live' | 'import'
+
+function highlightMatches(text: string, query: string): ReactNode {
+  const tokens = [...new Set(query.trim().toLowerCase().split(/\s+/).filter(Boolean))]
+  if (!tokens.length || !text) return text
+  const lower = text.toLowerCase()
+  const ranges: Array<[number, number]> = []
+  for (const tok of tokens) {
+    let pos = 0
+    while (pos < lower.length) {
+      const idx = lower.indexOf(tok, pos)
+      if (idx === -1) break
+      ranges.push([idx, idx + tok.length])
+      pos = idx + tok.length
+    }
+  }
+  if (!ranges.length) return text
+  ranges.sort((a, b) => a[0] - b[0] || b[1] - a[1])
+  const merged: Array<[number, number]> = []
+  for (const [s, e] of ranges) {
+    const last = merged[merged.length - 1]
+    if (last && s <= last[1]) last[1] = Math.max(last[1], e)
+    else merged.push([s, e])
+  }
+  const parts: ReactNode[] = []
+  let cur = 0
+  merged.forEach(([s, e], i) => {
+    if (s > cur) parts.push(text.slice(cur, s))
+    parts.push(
+      <mark key={i} className="rounded-sm bg-warn-soft px-0.5 text-ink">
+        {text.slice(s, e)}
+      </mark>,
+    )
+    cur = e
+  })
+  if (cur < text.length) parts.push(text.slice(cur))
+  return parts
+}
 
 const statusBadge: Record<string, { label: string; dot: string; cls: string }> = {
   recording: { label: "录制中", dot: 'bg-danger pulse-dot', cls: 'bg-danger-soft text-danger' },
@@ -22,20 +59,52 @@ export default function HistoryPage() {
   const { meetings, refetchMeetings, openImport } = useApp()
   const navigate = useNavigate()
   const [search, setSearch] = useState('')
+  const [searchResults, setSearchResults] = useState<Meeting[] | null>(null)
+  const [searching, setSearching] = useState(false)
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>('all')
   const filterSlider = useSlidingIndicator(sourceFilter, language)
   const [deleting, setDeleting] = useState<Meeting | null>(null)
   const [busy, setBusy] = useState(false)
   const [deleteErr, setDeleteErr] = useState('')
 
+  const trimmedSearch = search.trim()
+
+  useEffect(() => {
+    if (!trimmedSearch) {
+      setSearchResults(null)
+      setSearching(false)
+      return
+    }
+    const controller = new AbortController()
+    setSearching(true)
+    const timer = window.setTimeout(async () => {
+      try {
+        const rows = await api<Meeting[]>(`/meetings?q=${encodeURIComponent(trimmedSearch)}`, {
+          signal: controller.signal,
+        })
+        if (!controller.signal.aborted) {
+          setSearchResults(rows)
+          setSearching(false)
+        }
+      } catch (e) {
+        if (!controller.signal.aborted) {
+          console.error(e)
+          setSearching(false)
+        }
+      }
+    }, 180)
+    return () => {
+      window.clearTimeout(timer)
+      controller.abort()
+    }
+  }, [trimmedSearch, meetings])
+
   const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase()
-    return meetings.filter((m) => {
-      if (sourceFilter !== 'all' && m.source !== sourceFilter) return false
-      if (!q) return true
-      return m.title.toLowerCase().includes(q)
-    })
-  }, [meetings, search, sourceFilter])
+    const base = trimmedSearch
+      ? (searchResults ?? meetings.filter((m) => m.title.toLowerCase().includes(trimmedSearch.toLowerCase())))
+      : meetings
+    return base.filter((m) => sourceFilter === 'all' || m.source === sourceFilter)
+  }, [meetings, searchResults, trimmedSearch, sourceFilter])
 
   // 按天分组，保持原有时间倒序
   const groups = useMemo(() => {
@@ -89,16 +158,22 @@ export default function HistoryPage() {
         <div className="flex flex-wrap items-center gap-3 border-b border-rule-soft px-6 py-4">
           <div className="flex items-baseline gap-2.5">
             <h1 className="font-display text-[18px] font-semibold tracking-[-0.02em] text-ink">{ui("历史纪要")}</h1>
-            <span className="mr-display-num text-[24px] leading-none text-accent">{meetings.length}</span>
+            <span className="mr-display-num text-[24px] leading-none text-accent">
+              {trimmedSearch || sourceFilter !== 'all' ? filtered.length : meetings.length}
+            </span>
             <span className="text-xs text-muted">{ui("场会议")}</span>
           </div>
 
-          <div className="relative ml-2 w-64">
-            <Search size={14} className="pointer-events-none absolute left-3 top-2.5 text-muted" />
+          <div className="relative ml-2 w-72">
+            {searching ? (
+              <Loader2 size={14} className="pointer-events-none absolute left-3 top-2.5 animate-spin text-accent" />
+            ) : (
+              <Search size={14} className="pointer-events-none absolute left-3 top-2.5 text-muted" />
+            )}
             <input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder={ui("搜索会议标题…")}
+              placeholder={ui("搜索会议标题或纪要…")}
               aria-label={ui("搜索历史会议")}
               className="mr-field rounded-full py-1.5 pl-8 pr-7 text-xs"
             />
@@ -192,7 +267,7 @@ export default function HistoryPage() {
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-2">
                               <span className="truncate text-[14.5px] font-medium text-ink transition-colors duration-150 group-hover:text-accent">
-                                {m.title}
+                                {trimmedSearch ? highlightMatches(m.title, trimmedSearch) : m.title}
                               </span>
                               {badge && (
                                 <span className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium ${badge.cls}`}>
@@ -201,6 +276,14 @@ export default function HistoryPage() {
                                 </span>
                               )}
                             </div>
+                            {trimmedSearch && m.summarySnippet && (
+                              <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-ink-2">
+                                <span className="mr-1.5 rounded bg-paper px-1.5 py-0.5 text-[10px] font-medium text-muted">
+                                  {ui("纪要")}
+                                </span>
+                                {highlightMatches(m.summarySnippet, trimmedSearch)}
+                              </p>
+                            )}
                             <div className="mr-tabular mt-1 flex flex-wrap items-center gap-3 text-xs text-muted">
                               <span>{hm}</span>
                               <span>{m.source === 'live' ? ui("实时录音") : ui("导入音频")}</span>
